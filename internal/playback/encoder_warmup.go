@@ -151,6 +151,7 @@ func runHardwareEncoderWarmup(ctx context.Context, ffmpegPath string, args ...st
 }
 
 func hardwareEncoderWarmupDevices(backend, configured string) []string {
+	// MPP opens its service device rather than selecting a render node.
 	if backend == transcodeHWRKMPP {
 		return []string{""}
 	}
@@ -181,23 +182,15 @@ func hardwareEncoderWarmupDevices(backend, configured string) []string {
 	return []string{defaultRenderDevicePath}
 }
 
-// rkmppSmokeEncodeArgs exercises the same software-frame/VBR encoder options
-// as playback without requiring an input file or hardware decode capability.
-func rkmppSmokeEncodeArgs(codec string) []string {
-	args := []string{ffmpegHideBannerArg, ffmpegFlagNoStdin, ffmpegLogLevelArg, ffmpegErrorLogLevel,
-		"-f", "lavfi", "-i", smokeEncodeSource, "-frames:v", "1", "-an"}
-	args = appendRKMPPVideoArgs(args, TranscodeOpts{TargetBitrateKbps: 2000}, codec)
-	return append(args, "-f", "null", "-")
+// hardwareSmokeEncodeArgs builds the H.264 probe used by startup warmup and
+// automatic detection. Target validation shares the same initialization chain.
+func hardwareSmokeEncodeArgs(backend, device string) []string {
+	return hardwareTargetSmokeEncodeArgs(backend, device, transcodeCodecH264)
 }
 
-// hardwareSmokeEncodeArgs builds the one-frame synthetic encode shared by
-// encoder warmup and the auto-detection capability probes: the same
-// initialization chain a real transcode uses, driven by testsrc2 so no media
-// file is required.
-func hardwareSmokeEncodeArgs(backend, device string) []string {
-	if backend == transcodeHWRKMPP {
-		return rkmppSmokeEncodeArgs(transcodeCodecH264)
-	}
+// hardwareTargetSmokeEncodeArgs probes a concrete output codec with synthetic
+// frames, keeping backend initialization and frame representation in one place.
+func hardwareTargetSmokeEncodeArgs(backend, device, codec string) []string {
 	base := []string{ffmpegHideBannerArg, ffmpegLogLevelArg, ffmpegErrorLogLevel}
 	switch backend {
 	case transcodeHWQSV:
@@ -217,17 +210,23 @@ func hardwareSmokeEncodeArgs(backend, device string) []string {
 		// CUDA input frames NVENC could probe a different GPU.
 		base = append(base, tonemap.CUDAInitDeviceArgs(nvencFilterDeviceAlias, device)...)
 		base = append(base, "-filter_hw_device", nvencFilterDeviceAlias)
+	case transcodeHWRKMPP:
+		// Software frames need no hardware device initialization or upload.
+		base = append(base, ffmpegFlagNoStdin)
 	default:
 		return nil
 	}
 	base = append(base, "-f", "lavfi", "-i", smokeEncodeSource)
 	switch backend {
 	case transcodeHWQSV:
-		base = append(base, "-vf", "format=nv12,hwupload=extra_hw_frames=64", "-frames:v", "1", "-an", "-c:v", "h264_qsv")
+		base = append(base, "-vf", "format=nv12,hwupload=extra_hw_frames=64", "-frames:v", "1", "-an", "-c:v", codec+"_"+backend)
 	case transcodeHWVAAPI:
-		base = append(base, "-vf", "format=nv12,hwupload", "-frames:v", "1", "-an", "-c:v", "h264_vaapi")
+		base = append(base, "-vf", "format=nv12,hwupload", "-frames:v", "1", "-an", "-c:v", codec+"_"+backend)
 	case transcodeHWNVENC:
-		base = append(base, "-vf", "hwupload", "-frames:v", "1", "-an", "-c:v", encoderH264NVENC)
+		base = append(base, "-vf", "hwupload", "-frames:v", "1", "-an", "-c:v", codec+"_"+backend)
+	case transcodeHWRKMPP:
+		base = append(base, "-frames:v", "1", "-an")
+		base = appendRKMPPVideoArgs(base, TranscodeOpts{TargetBitrateKbps: 2000}, codec)
 	}
 	return append(base, "-f", "null", "-")
 }

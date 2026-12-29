@@ -110,7 +110,7 @@ exit 1
 			if !opts.SoftwareVideoDecode || opts.HWDevice != "" {
 				t.Errorf("RKMPP should force CPU decode without a render device: %#v", opts)
 			}
-			resolved, err := resolveHEVCTranscodeEncoder(t.Context(), opts)
+			resolved, err := resolveTargetTranscodeEncoder(t.Context(), opts)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("unverified hardware and software encoders were admitted")
@@ -175,7 +175,7 @@ func TestHEVCSoftwareFallbackPreservesHardwareToneMapping(t *testing.T) {
 						opts.SubtitleCodec = "hdmv_pgs_subtitle"
 					}
 				}
-				resolved, err := resolveHEVCTranscodeEncoder(context.Background(), opts)
+				resolved, err := resolveTargetTranscodeEncoder(context.Background(), opts)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -268,7 +268,7 @@ func TestVAAPIRateControlFallsBackToCBRThenSoftware(t *testing.T) {
 				FFmpegPath: ffmpeg, HWAccel: transcodeHWVAAPI, HWDevice: "selected-device",
 				TargetCodecVideo: codec, TargetBitrateKbps: 5000, ToneMapMode: tc.toneMap,
 			}
-			resolved, err := resolveHEVCTranscodeEncoder(t.Context(), opts)
+			resolved, err := resolveTargetTranscodeEncoder(t.Context(), opts)
 			if err == nil {
 				resolved, err = resolveVAAPIRateControl(t.Context(), resolved)
 			}

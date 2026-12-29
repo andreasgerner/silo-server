@@ -699,7 +699,7 @@ func StartTranscode(ctx context.Context, opts TranscodeOpts) (*TranscodeSession,
 	opts.HWDevice = hwDevice
 	opts.AvoidHWDevice = ""
 	var encoderErr error
-	opts, encoderErr = resolveHEVCTranscodeEncoder(ctx, opts)
+	opts, encoderErr = resolveTargetTranscodeEncoder(ctx, opts)
 	if encoderErr != nil {
 		releaseHWDevice()
 		return nil, encoderErr

@@ -456,7 +456,7 @@ func PrepareFile(ctx context.Context, opts TranscodeOpts, outputPath string) err
 	opts.preparedFileEncode = !strings.EqualFold(opts.TargetCodecVideo, codecCopyV3)
 	defer releaseHWDevice()
 	var encoderErr error
-	opts, encoderErr = resolveHEVCTranscodeEncoder(ctx, opts)
+	opts, encoderErr = resolveTargetTranscodeEncoder(ctx, opts)
 	if encoderErr != nil {
 		return fmt.Errorf("prepare-file: %w", encoderErr)
 	}

@@ -54,66 +54,44 @@ func checkHEVCMode(ctx context.Context, opts TranscodeOpts) (TranscodeOpts, bool
 	return opts, false
 }
 
-// resolveHEVCTranscodeEncoder validates the target on the concrete device
-// selected by the allocator. Backend detection establishes H.264 readiness;
-// older GPUs may still lack HEVC encoding even when FFmpeg lists that encoder.
-func resolveHEVCTranscodeEncoder(ctx context.Context, opts TranscodeOpts) (TranscodeOpts, error) {
+// resolveTargetTranscodeEncoder validates the target on the concrete device
+// selected by the allocator. Backend detection establishes H.264 readiness
+// except for opt-in RKMPP; every backend still needs target-specific HEVC checks.
+func resolveTargetTranscodeEncoder(ctx context.Context, opts TranscodeOpts) (TranscodeOpts, error) {
 	opts.softwareEncode = false
 	opts.EncoderHWAccel = ""
-	if opts.HWAccel == transcodeHWRKMPP {
-		// RKMPP is opt-in, encoder-only, and not covered by the auto backend
-		// walk. Verify the exact target before streaming or preparing a file.
-		codec := effectiveTargetVideoCodec(opts)
-		if codec != transcodeCodecH264 && codec != transcodeCodecHEVC {
+	codec := effectiveTargetVideoCodec(opts)
+	switch codec {
+	case transcodeCodecH264:
+		// The auto-detection walk already verified other backends' H.264.
+		if opts.HWAccel != transcodeHWRKMPP {
+			return opts, nil
+		}
+	case transcodeCodecHEVC:
+		var checked bool
+		opts, checked = checkHEVCMode(ctx, opts)
+		if checked || ctx.Err() != nil {
+			return opts, ctx.Err()
+		}
+	default:
+		if opts.HWAccel == transcodeHWRKMPP {
 			opts.HWAccel = transcodeHWNone
-			return opts, nil
 		}
-		probe := hwBackendProbe{commandCount: 1, run: func(pctx context.Context, path, _ string, timeout time.Duration) hwProbeResult {
-			output, err := runFFmpegProbe(pctx, timeout, path, rkmppSmokeEncodeArgs(codec)...)
-			if err != nil {
-				return hwProbeResult{reason: FormatFFmpegProbeFailure(err, output)}
-			}
-			return hwProbeResult{available: true}
-		}}
-		available, reason := cachedHardwareProbeContext(ctx, transcodeHWRKMPP+":"+codec, opts.FFmpegPath, "", probe)
-		if err := ctx.Err(); err != nil {
-			return opts, err
-		}
-		if available {
-			return opts, nil
-		}
-		if err := requireSoftwareEncoder(ctx, opts.FFmpegPath, codec); err != nil {
-			return opts, err
-		}
-		opts.HWAccel = transcodeHWNone
-		slog.WarnContext(ctx, "RKMPP target encoder unavailable; using software encoding", "target_codec", codec, "reason", reason)
 		return opts, nil
-	}
-	if !strings.EqualFold(opts.TargetCodecVideo, transcodeCodecHEVC) {
-		return opts, nil
-	}
-	opts, checked := checkHEVCMode(ctx, opts)
-	if checked || ctx.Err() != nil {
-		return opts, ctx.Err()
 	}
 	backend := opts.HWAccel
 	var hardwareOK bool
 	switch backend {
 	case transcodeHWVideoToolbox:
-		hardwareOK, _ = videoToolboxSupportsTargetCodecContext(ctx, opts.FFmpegPath, transcodeCodecHEVC)
-	case transcodeHWQSV, transcodeHWVAAPI, transcodeHWNVENC:
-		key := backend + ":hevc"
+		hardwareOK, _ = videoToolboxSupportsTargetCodecContext(ctx, opts.FFmpegPath, codec)
+	case transcodeHWQSV, transcodeHWVAAPI, transcodeHWNVENC, transcodeHWRKMPP:
+		key := backend + ":" + codec
 		qsvVBR := backend == transcodeHWQSV && opts.ToneMapMode == "" && !opts.preparedFileEncode && opts.TargetBitrateKbps > 0
 		if qsvVBR {
 			key += ":vbr"
 		}
 		probe := hwBackendProbe{commandCount: 1, run: func(ctx context.Context, path, device string, timeout time.Duration) hwProbeResult {
-			args := hardwareSmokeEncodeArgs(backend, device)
-			for i := range args {
-				if args[i] == hardwareEncoder(backend) {
-					args[i] = "hevc_" + backend
-				}
-			}
+			args := hardwareTargetSmokeEncodeArgs(backend, device, codec)
 			if qsvVBR {
 				sink := args[len(args)-3:]
 				args = append(appendQSVVBRArgs(args[:len(args)-3:len(args)-3], 2000), sink...)
@@ -132,7 +110,7 @@ func resolveHEVCTranscodeEncoder(ctx context.Context, opts TranscodeOpts) (Trans
 	if hardwareOK {
 		return opts, nil
 	}
-	if err := requireSoftwareEncoder(ctx, opts.FFmpegPath, transcodeCodecHEVC); err != nil {
+	if err := requireSoftwareEncoder(ctx, opts.FFmpegPath, codec); err != nil {
 		return opts, err
 	}
 	if opts.ToneMapMode == tonemap.ModeHardware {
@@ -143,7 +121,7 @@ func resolveHEVCTranscodeEncoder(ctx context.Context, opts TranscodeOpts) (Trans
 		opts.HWAccel = transcodeHWNone
 	}
 	if backend != "" && backend != transcodeHWNone {
-		slog.InfoContext(ctx, "HEVC hardware encoder unavailable; using libx265", "backend", backend, "tone_map_mode", opts.ToneMapMode)
+		slog.InfoContext(ctx, "hardware target encoder unavailable; using software encoding", "backend", backend, "target_codec", codec, "tone_map_mode", opts.ToneMapMode)
 	}
 	return opts, nil
 }
