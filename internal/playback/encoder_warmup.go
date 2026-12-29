@@ -151,6 +151,9 @@ func runHardwareEncoderWarmup(ctx context.Context, ffmpegPath string, args ...st
 }
 
 func hardwareEncoderWarmupDevices(backend, configured string) []string {
+	if backend == transcodeHWRKMPP {
+		return []string{""}
+	}
 	if configuredDevices := ParseHWDeviceSet(configured).List(); len(configuredDevices) > 0 {
 		if backend == transcodeHWNVENC {
 			return []string{configuredDevices[0]}
@@ -178,11 +181,23 @@ func hardwareEncoderWarmupDevices(backend, configured string) []string {
 	return []string{defaultRenderDevicePath}
 }
 
+// rkmppSmokeEncodeArgs exercises the same software-frame/VBR encoder options
+// as playback without requiring an input file or hardware decode capability.
+func rkmppSmokeEncodeArgs(codec string) []string {
+	args := []string{ffmpegHideBannerArg, ffmpegFlagNoStdin, ffmpegLogLevelArg, ffmpegErrorLogLevel,
+		"-f", "lavfi", "-i", smokeEncodeSource, "-frames:v", "1", "-an"}
+	args = appendRKMPPVideoArgs(args, TranscodeOpts{TargetBitrateKbps: 2000}, codec)
+	return append(args, "-f", "null", "-")
+}
+
 // hardwareSmokeEncodeArgs builds the one-frame synthetic encode shared by
 // encoder warmup and the auto-detection capability probes: the same
 // initialization chain a real transcode uses, driven by testsrc2 so no media
 // file is required.
 func hardwareSmokeEncodeArgs(backend, device string) []string {
+	if backend == transcodeHWRKMPP {
+		return rkmppSmokeEncodeArgs(transcodeCodecH264)
+	}
 	base := []string{ffmpegHideBannerArg, ffmpegLogLevelArg, ffmpegErrorLogLevel}
 	switch backend {
 	case transcodeHWQSV:

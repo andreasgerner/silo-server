@@ -1028,6 +1028,10 @@ func hwBackendProbeFor(backend string) (hwBackendProbe, bool) {
 		return hwBackendProbe{commandCount: 3, run: probeFFmpegQSVContext}, true
 	case transcodeHWVAAPI:
 		return hwBackendProbe{commandCount: 2, run: probeFFmpegVAAPIContext}, true
+	case transcodeHWRKMPP:
+		return hwBackendProbe{commandCount: 1, run: func(ctx context.Context, path, _ string, timeout time.Duration) hwProbeResult {
+			return smokeEncodeResult(ctx, path, transcodeHWRKMPP, "", timeout)
+		}}, true
 	default:
 		return hwBackendProbe{}, false
 	}
@@ -1388,7 +1392,7 @@ func StartupRetryHWAccel(opts TranscodeOpts) string {
 		return opts.HWAccel
 	}
 	switch ResolveHWAccelWithFFmpeg(opts.HWAccel, opts.FFmpegPath, opts.HWDevice) {
-	case transcodeHWVideoToolbox:
+	case transcodeHWVideoToolbox, transcodeHWRKMPP:
 		return transcodeHWNone
 	case transcodeHWQSV, transcodeHWVAAPI:
 		if PickRenderDevice(opts.HWDevice) == "" {
@@ -1993,6 +1997,8 @@ func hardwareEncoder(backend string) string {
 		return encoderH264QSV
 	case transcodeHWVAAPI:
 		return encoderH264VAAPI
+	case transcodeHWRKMPP:
+		return "h264_rkmpp"
 	default:
 		return encoderH264NVENC
 	}

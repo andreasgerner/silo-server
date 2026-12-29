@@ -47,6 +47,94 @@ esac
 	return path, logPath
 }
 
+// Encoder listing alone cannot admit RKMPP. Both targets must smoke encode
+// with the real VBR options, and a broken encoder must retain a usable fallback.
+func TestRKMPPEncoderPreflightAndFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name, codec        string
+		hardware, software bool
+		wantErr            bool
+	}{
+		{name: "H264 verified", codec: "h264", hardware: true},
+		{name: "HEVC verified", codec: "hevc", hardware: true},
+		{name: "H264 CPU fallback", codec: "h264", software: true},
+		{name: "HEVC CPU fallback", codec: "hevc", software: true},
+		{name: "no usable encoder", codec: "h264", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupHEVCEncoderTest(t)
+			exit := func(ok bool) int {
+				if ok {
+					return 0
+				}
+				return 1
+			}
+			dir := t.TempDir()
+			ffmpeg, logPath := filepath.Join(dir, "ffmpeg"), filepath.Join(dir, "commands")
+			script := fmt.Sprintf(`#!/bin/sh
+printf '%%s\n' "$*" >> %q
+case " $* " in
+*' -encoders '*) printf ' V....D h264_rkmpp\n V....D hevc_rkmpp\n'; exit 0 ;;
+*' -c:v '*_rkmpp' '*)
+ case " $* " in
+ *' -rc_mode VBR '*'-pix_fmt yuv420p '*) exit %d ;;
+ esac
+ exit 1 ;;
+*' -c:v libx264 '*|*' -c:v libx265 '*) exit %d ;;
+esac
+exit 1
+`, logPath, exit(tc.hardware), exit(tc.software))
+			if err := os.WriteFile(ffmpeg, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			opts := normalizeTranscodeOpts(TranscodeOpts{
+				InputPath: "/media/source.mkv", OutputDir: t.TempDir(), FFmpegPath: ffmpeg,
+				TargetCodecVideo: tc.codec, HWAccel: "rkmpp", HWDevice: "/dev/dri/renderD128", TargetResolution: "720p", TargetBitrateKbps: 4000,
+			})
+			if !opts.SoftwareVideoDecode || opts.HWDevice != "" {
+				t.Errorf("RKMPP should force CPU decode without a render device: %#v", opts)
+			}
+			resolved, err := resolveHEVCTranscodeEncoder(t.Context(), opts)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("unverified hardware and software encoders were admitted")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantEncoder, wantBackend := tc.codec+"_rkmpp", "rkmpp"
+			if !tc.hardware {
+				wantEncoder, wantBackend = "libx264", transcodeHWNone
+				if tc.codec == "hevc" {
+					wantEncoder = "libx265"
+				}
+			}
+			if resolved.HWAccel != wantBackend {
+				t.Errorf("backend = %q, want %q", resolved.HWAccel, wantBackend)
+			}
+			for name, args := range map[string][]string{
+				"stream": buildFFmpegArgs(resolved), "prepared": buildPrepareFileArgs(resolved, filepath.Join(dir, "output.mp4")),
+			} {
+				if joined := strings.Join(args, " "); !strings.Contains(joined, "-c:v "+wantEncoder+" ") {
+					t.Errorf("%s used wrong encoder: %s", name, joined)
+				}
+			}
+			commands, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(commands), "-c:v "+tc.codec+"_rkmpp ") || !strings.Contains(string(commands), "-frames:v 1") {
+				t.Errorf("target not smoke encoded: %s", commands)
+			}
+			if retry := StartupRetryHWAccel(TranscodeOpts{HWAccel: "rkmpp"}); retry != transcodeHWNone {
+				t.Errorf("RKMPP startup retry = %q, want CPU", retry)
+			}
+		})
+	}
+}
+
 func TestHEVCSoftwareFallbackPreservesHardwareToneMapping(t *testing.T) {
 	for _, backend := range []string{transcodeHWQSV, transcodeHWVAAPI, transcodeHWNVENC, transcodeHWVideoToolbox} {
 		for _, subtitle := range []string{"none", "text", "bitmap"} {

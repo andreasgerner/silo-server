@@ -140,7 +140,7 @@ type TranscodeOpts struct {
 	SegmentRetentionSeconds int    // downloaded media retained behind the client; 0 disables pruning
 	StartSegmentNumber      int    // -hls_segment_start_number, default 0
 	FFmpegPath              string // optional explicit ffmpeg binary path
-	HWAccel                 string // auto, qsv, vaapi, nvenc, videotoolbox, none
+	HWAccel                 string // auto, qsv, vaapi, nvenc, videotoolbox, rkmpp, none
 	// EncoderHWAccel reports a remote executor's actual video encoder when
 	// HWAccel remains a GPU backend for tone mapping. Execution re-derives it.
 	EncoderHWAccel string
@@ -398,6 +398,7 @@ const (
 	transcodeHWVAAPI         = "vaapi"
 	transcodeHWNVENC         = "nvenc"
 	transcodeHWVideoToolbox  = "videotoolbox"
+	transcodeHWRKMPP         = "rkmpp"
 	transcodeHWNone          = "none"
 	transcodeResolution480p  = "480p"
 	transcodeResolution720p  = "720p"
@@ -1128,6 +1129,13 @@ func normalizeTranscodeOpts(opts TranscodeOpts) TranscodeOpts {
 func normalizeTranscodeOptsContext(ctx context.Context, opts TranscodeOpts) TranscodeOpts {
 	opts.EncoderHWAccel = ""
 	opts.FFmpegPath = ResolveFFmpegPath(opts.FFmpegPath)
+	if opts.HWAccel == transcodeHWRKMPP {
+		// Encoding only: MPP opens its own service device. Do not allocate a
+		// DRM render node or send hardware frames through software filters.
+		opts.SoftwareVideoDecode = true
+		opts.HWDevice = ""
+		opts.AvoidHWDevice = ""
+	}
 	opts = resolveSoftwareVideoDecode(opts)
 	if opts.gpuDecodeFailed {
 		opts.SoftwareVideoDecode = true
@@ -2412,6 +2420,8 @@ func appendVideoArgs(args []string, opts TranscodeOpts) []string {
 	preset := NormalizeTranscodePreset(opts.TranscodePreset)
 
 	switch {
+	case opts.HWAccel == transcodeHWRKMPP && (codec == transcodeCodecH264 || codec == transcodeCodecHEVC):
+		args = appendRKMPPVideoArgs(args, opts, codec)
 	case opts.HWAccel == transcodeHWQSV && codec == transcodeCodecH264:
 		args = appendQSVH264VideoArgs(args, opts, preset, hasBitrateCap)
 	case opts.HWAccel == transcodeHWQSV && codec == transcodeCodecHEVC:
@@ -2449,6 +2459,19 @@ func appendVideoArgs(args []string, opts TranscodeOpts) []string {
 	}
 
 	return args
+}
+
+// appendRKMPPVideoArgs deliberately uses only the portable MPP VBR options.
+// Software filters hand 8-bit system-memory frames to the encoder; no RGA or
+// DRM upload graph has been validated. TranscodePreset does not apply to MPP.
+func appendRKMPPVideoArgs(args []string, opts TranscodeOpts, codec string) []string {
+	profile := h264HighProfileV3
+	if codec == transcodeCodecHEVC {
+		profile = hevcMainProfileV3
+	}
+	args = append(args, "-c:v", codec+"_rkmpp", "-rc_mode", "VBR", "-pix_fmt", pixelFormatYUV420P, "-profile:v", profile)
+	// Reuse the conservative resolution-based bitrate defaults, not CRF.
+	return appendCappedVBRArgs(args, videoToolboxTargetBitrateKbps(opts))
 }
 
 func appendQSVH264VideoArgs(args []string, opts TranscodeOpts, preset string, hasBitrateCap bool) []string {

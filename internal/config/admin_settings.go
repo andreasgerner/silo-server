@@ -1116,7 +1116,7 @@ func NormalizeAdminSetting(key, raw string) (string, error) {
 	case "userdb.backend":
 		return normalizeAdminEnum(key, value, "postgres", "sqlite")
 	case "playback.hw_accel":
-		return normalizeAdminEnum(key, value, "auto", "qsv", "vaapi", "nvenc", "videotoolbox", "none")
+		return normalizeAdminEnum(key, value, "auto", "qsv", "vaapi", "nvenc", "videotoolbox", "rkmpp", "none")
 	case PlaybackTranscodePresetSettingKey:
 		return normalizeAdminEnum(key, value, playback.TranscodePresetSpeed, playback.TranscodePresetBalanced, playback.TranscodePresetQuality)
 	case PlaybackRoutingRemuxExecutionSettingKey, PlaybackRoutingVideoTranscodeExecutionSettingKey:

@@ -66,6 +66,7 @@ func TestNormalizeAdminSettingAcceptsDirectConnectionValues(t *testing.T) {
 		{key: MetadataSavedLanguagesSettingKey, value: "All", want: "all"},
 		// Zero turns the paused-session timeout off.
 		{key: playback.PausedSessionTimeoutSettingKey, value: "0", want: "0"},
+		{key: "playback.hw_accel", value: " RKMPP ", want: "rkmpp"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.key, func(t *testing.T) {

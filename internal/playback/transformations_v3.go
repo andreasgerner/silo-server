@@ -228,7 +228,7 @@ func surroundRecipeProbeInfrastructureError(err error) error {
 // h264EncodersV3 lists every H.264 encoder the transcode pipeline can select
 // (see buildTranscodeArgs' hardware ladder in transcode.go); any one of them
 // satisfies the video_to_h264 transformation.
-var h264EncodersV3 = []string{"libx264", "h264_qsv", "h264_vaapi", "h264_nvenc", "h264_videotoolbox"}
+var h264EncodersV3 = []string{"libx264", "h264_qsv", "h264_vaapi", "h264_nvenc", "h264_videotoolbox", "h264_rkmpp"}
 
 const (
 	hevcSoftwareEncoderV3     = "libx265"
@@ -241,7 +241,7 @@ const (
 // hevcEncodersV3 lists every HEVC encoder the transcode pipeline can select.
 // The actual FFmpeg invocation still resolves its configured hardware backend;
 // this registry only advertises a target when that backend family exists.
-var hevcEncodersV3 = []string{hevcSoftwareEncoderV3, hevcQSVEncoderV3, hevcVAAPIEncoderV3, hevcNVENCEncoderV3, hevcVideoToolboxEncoderV3}
+var hevcEncodersV3 = []string{hevcSoftwareEncoderV3, hevcQSVEncoderV3, hevcVAAPIEncoderV3, hevcNVENCEncoderV3, hevcVideoToolboxEncoderV3, "hevc_rkmpp"}
 
 func h264EncoderAvailableV3(encoders []byte) bool {
 	for _, encoder := range h264EncodersV3 {

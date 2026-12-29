@@ -60,6 +60,35 @@ func checkHEVCMode(ctx context.Context, opts TranscodeOpts) (TranscodeOpts, bool
 func resolveHEVCTranscodeEncoder(ctx context.Context, opts TranscodeOpts) (TranscodeOpts, error) {
 	opts.softwareEncode = false
 	opts.EncoderHWAccel = ""
+	if opts.HWAccel == transcodeHWRKMPP {
+		// RKMPP is opt-in, encoder-only, and not covered by the auto backend
+		// walk. Verify the exact target before streaming or preparing a file.
+		codec := effectiveTargetVideoCodec(opts)
+		if codec != transcodeCodecH264 && codec != transcodeCodecHEVC {
+			opts.HWAccel = transcodeHWNone
+			return opts, nil
+		}
+		probe := hwBackendProbe{commandCount: 1, run: func(pctx context.Context, path, _ string, timeout time.Duration) hwProbeResult {
+			output, err := runFFmpegProbe(pctx, timeout, path, rkmppSmokeEncodeArgs(codec)...)
+			if err != nil {
+				return hwProbeResult{reason: FormatFFmpegProbeFailure(err, output)}
+			}
+			return hwProbeResult{available: true}
+		}}
+		available, reason := cachedHardwareProbeContext(ctx, transcodeHWRKMPP+":"+codec, opts.FFmpegPath, "", probe)
+		if err := ctx.Err(); err != nil {
+			return opts, err
+		}
+		if available {
+			return opts, nil
+		}
+		if err := requireSoftwareEncoder(ctx, opts.FFmpegPath, codec); err != nil {
+			return opts, err
+		}
+		opts.HWAccel = transcodeHWNone
+		slog.WarnContext(ctx, "RKMPP target encoder unavailable; using software encoding", "target_codec", codec, "reason", reason)
+		return opts, nil
+	}
 	if !strings.EqualFold(opts.TargetCodecVideo, transcodeCodecHEVC) {
 		return opts, nil
 	}

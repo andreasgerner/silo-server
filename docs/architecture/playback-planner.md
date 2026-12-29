@@ -89,3 +89,31 @@ in `internal/playback/plan_refusal_v3.go`, not from reason strings:
 `AnotherVersionMayPlay()`, `SubtitleRefusal()`, `ToneMapDependentRefusal()`,
 and the `SettingsDependentRefusal` field. A new refusal, or a change to which
 reason a cause reports, must keep those answers right.
+
+## Experimental Rockchip encoding
+
+The fork's `rkmpp` backend is an explicit local-server experiment related to
+[upstream idea #4028](https://github.com/Silo-Server/silo-server/discussions/4028).
+It does not change the `auto` backend order. The first stage feeds software-decoded
+frames to `h264_rkmpp` or `hevc_rkmpp`; scaling and subtitle rendering remain CPU
+operations. A configured render-device path is not an MPP device selector: the
+encoder opens the Rockchip MPP service itself.
+
+Backend availability must be verified for the requested output codec, not inferred
+from the architecture, a DRM node, or a codec listed by FFmpeg. Keep CPU fallback
+and startup recovery available when the encoder or device fails. The stock Silo
+FFmpeg build has no RKMPP encoders, so this experiment requires a separate capable
+FFmpeg toolchain with its matching libraries. Replacing the executable alone does
+not provide hardware HDR tone mapping or Silo's custom filters.
+
+Hardware decoding, RGA filters, remote-node override settings, the admin backend
+picker, and RKNN/NPU inference are outside this first stage. Software HDR tone
+mapping retains CPU encoding and still requires Silo's tone-map filters. RKMPP
+uses VBR bitrate targets rather than the existing transcode preset/CRF controls;
+its uncapped target reuses the conservative resolution-based defaults. No MPP
+service-device balancing or allocation identity is implemented. This is a
+single-server experiment: cluster workers still inherit the global setting unless
+overridden, so a cluster must not enable it without testing every worker's probe
+and fallback. No production deployment or end-to-end patched-server playback has
+been validated. H.264 and HEVC synthetic encoder checks on one RK3588-family
+device are not evidence for other models or sustained transcoding performance.

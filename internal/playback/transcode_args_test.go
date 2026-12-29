@@ -15,6 +15,59 @@ import (
 	"github.com/Silo-Server/silo-server/internal/tonemap"
 )
 
+// RKMPP must encode system-memory frames on every shared argument surface;
+// libx264-only preset/CRF switches and DRM uploads would reject the recipe.
+func TestRKMPPSoftwarePipelineArgs(t *testing.T) {
+	for _, tc := range []struct {
+		name, codec, subtitle, mode string
+		bitrate                     int
+		want                        []string
+	}{
+		{name: "h264 capped text", codec: "h264", bitrate: 4000, subtitle: "subrip", want: []string{"-c:v h264_rkmpp", "-profile:v high", "-rc_mode VBR", "-b:v 4000k", "-maxrate 4000k", "-bufsize 8000k", "scale=-2:720", "subtitles="}},
+		{name: "hevc capped bitmap", codec: "hevc", bitrate: 3000, subtitle: "dvd_subtitle", want: []string{"-c:v hevc_rkmpp", "-profile:v main", "-rc_mode VBR", "-b:v 3000k", "overlay=eof_action=pass", "scale=-2:720"}},
+		{name: "h264 uncapped", codec: "h264", want: []string{"-c:v h264_rkmpp", "-rc_mode VBR", "-b:v 2000k", "-maxrate 2000k"}},
+		{name: "software HDR", codec: "h264", mode: "software", want: []string{"-c:v libx264", "tonemapx=tonemap=bt2390"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := TranscodeOpts{
+				InputPath: "/media/source.mkv", OutputDir: t.TempDir(), HWAccel: "rkmpp", HWDevice: "/dev/dri/renderD128",
+				SourceVideoCodec: "hevc", TargetCodecVideo: tc.codec, TargetCodecAudio: "aac", TargetResolution: "720p", TargetBitrateKbps: tc.bitrate,
+			}
+			if tc.subtitle != "" {
+				opts.SubtitleBurnIn, opts.SubtitleTrackIndex, opts.SubtitleCodec = true, 0, tc.subtitle
+			}
+			if tc.mode != "" {
+				opts.ToneMapMode, opts.ToneMapSourceKind, opts.ToneMapFilter = tonemap.ModeSoftware, tonemap.SourcePQ, "tonemapx"
+			}
+			for name, args := range map[string][]string{
+				"stream": buildFFmpegArgs(opts), "prepared": buildPrepareFileArgs(opts, "/tmp/output.mp4"),
+			} {
+				joined := strings.Join(args, " ")
+				for _, token := range tc.want {
+					if !strings.Contains(joined, token) {
+						t.Errorf("%s missing %q: %s", name, token, joined)
+					}
+				}
+				for _, token := range []string{"hwupload", "hwdownload", "drm_prime", "scale_rkrga", "-hwaccel", "-init_hw_device", "-filter_hw_device", "/dev/dri/"} {
+					if strings.Contains(joined, token) {
+						t.Errorf("%s requested unvalidated hardware decode/filter %q: %s", name, token, joined)
+					}
+				}
+				if tc.mode == "" {
+					for _, token := range []string{"libx264", "libx265", "-preset", "-crf", "-global_quality"} {
+						if strings.Contains(joined, token) {
+							t.Errorf("%s used software-only encoder option %q: %s", name, token, joined)
+						}
+					}
+					if !strings.Contains(joined, "-pix_fmt yuv420p") {
+						t.Errorf("%s missing system-memory 8-bit output: %s", name, joined)
+					}
+				}
+			}
+		})
+	}
+}
+
 // TestToneMapFFmpegGraphsCoverSupportedExecutors verifies each executor emits its required graph.
 func TestToneMapFFmpegGraphsCoverSupportedExecutors(t *testing.T) {
 	tests := []struct {
