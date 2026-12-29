@@ -47,6 +47,22 @@ esac
 	return path, logPath
 }
 
+// The configuration-independent registry cannot prove that an opt-in backend
+// can run. An RKMPP-only listing must not advertise conversion to auto/CPU users.
+func TestRKMPPListingDoesNotAdvertiseConversion(t *testing.T) {
+	encoders := []byte(" V....D h264_rkmpp Rockchip H264 encoder\n V....D hevc_rkmpp Rockchip HEVC encoder\n")
+	if h264EncoderAvailableV3(encoders) {
+		t.Fatal("an opt-in RKMPP listing advertised H264 without a selectable fallback")
+	}
+	if hevcEncoderAvailableV3(encoders) {
+		t.Fatal("an opt-in RKMPP listing advertised HEVC without a selectable fallback")
+	}
+	encoders = append(encoders, []byte(" V....D libx264 software\n V....D libx265 software\n")...)
+	if !h264EncoderAvailableV3(encoders) || !hevcEncoderAvailableV3(encoders) {
+		t.Fatal("software fallback listing should preserve conversion availability")
+	}
+}
+
 // Encoder listing alone cannot admit RKMPP. Both targets must smoke encode
 // with the real VBR options, and a broken encoder must retain a usable fallback.
 func TestRKMPPEncoderPreflightAndFallback(t *testing.T) {

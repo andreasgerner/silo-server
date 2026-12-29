@@ -100,7 +100,9 @@ operations. A configured render-device path is not an MPP device selector: the
 encoder opens the Rockchip MPP service itself.
 
 Backend availability must be verified for the requested output codec, not inferred
-from the architecture, a DRM node, or a codec listed by FFmpeg. Keep CPU fallback
+from the architecture, a DRM node, or a codec listed by FFmpeg. RKMPP-only FFmpeg
+builds are not supported by this prototype: retain libx264 and libx265 for planner
+admission and software fallback. Keep CPU fallback
 and startup recovery available when the encoder or device fails. The stock Silo
 FFmpeg build has no RKMPP encoders, so this experiment requires a separate capable
 FFmpeg toolchain with its matching libraries. Replacing the executable alone does
