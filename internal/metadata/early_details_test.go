@@ -189,3 +189,75 @@ func TestEnrichmentDetailsStartEarly(t *testing.T) {
 		})
 	}
 }
+
+// searchedClient also answers searches: with the title, or with searchErr. It
+// waits at searchGate first.
+type searchedClient struct {
+	detailsClient
+	searchGate *fetchGate
+	searchOnce sync.Once
+	searchErr  error
+}
+
+func (c *searchedClient) Search(context.Context, *pluginv1.SearchMetadataRequest) (*pluginv1.SearchMetadataResponse, error) {
+	c.searchOnce.Do(c.searchGate.wait) // A failed search is tried in other ways.
+	if c.searchErr != nil {
+		return nil, c.searchErr
+	}
+	return &pluginv1.SearchMetadataResponse{Results: []*pluginv1.ProviderSearchResult{{ProviderId: "100", Title: "Heat", Year: 1995}}}, nil
+}
+
+// A match whose file names the TMDB ID asks MDBList together with its search, and
+// only once. When TMDB is down MDBList is still asked, as it was at its turn. An
+// ID that TMDB rejects has cost one lookup and brings nothing.
+func TestTaggedMatchAsksMDBListWithItsSearch(t *testing.T) {
+	advisory, err := structpb.NewStruct(map[string]any{"advisory_source": AdvisorySourceCommonSense, "advisory_age": 16})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		tmdbErr error
+		wantAge int
+	}{
+		{name: "a match", wantAge: 16},
+		{name: "TMDB is down", tmdbErr: status.Error(codes.Unavailable, "tmdb down")},
+		{name: "TMDB rejects the ID", tmdbErr: status.Error(codes.NotFound, "tmdb: HTTP 404")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				bubbleAfterIDEpoch()
+				gate := newFetchGate(2)
+				tmdb := &searchedClient{searchGate: gate, searchErr: tc.tmdbErr, detailsClient: detailsClient{answer: func(map[string]string) (*pluginv1.MetadataItem, error) {
+					return &pluginv1.MetadataItem{ProviderId: "100", Title: "Heat", Year: 1995}, tc.tmdbErr
+				}}}
+				mdblist := &detailsClient{gate: gate, answer: func(map[string]string) (*pluginv1.MetadataItem, error) {
+					return &pluginv1.MetadataItem{Metadata: advisory}, nil
+				}}
+				enrichment, err := NewPluginProviderFromCapability(2, "mdblist", "", []string{"imdb", "tmdb"}, false, nil, staticPluginClient{mdblist})
+				if err != nil {
+					t.Fatal(err)
+				}
+				enrichment.bulkLookupLimit = 100
+				h := newTestHarness()
+				if _, err := h.service.ProcessWithProviders(context.Background(), ProcessRequest{
+					Hints: &MatchHints{Title: "Heat", Year: 1995, Type: "movie", TmdbID: "100"}, Language: "en", Mode: ModeInitialMatch,
+				}, []Provider{newTestPluginProvider(t, "tmdb", tmdb), enrichment}); err != nil {
+					t.Fatalf("match: %v", err)
+				}
+				if gate.timedOut || len(mdblist.sent) != 1 || mdblist.sent[0]["tmdb"] != "100" {
+					t.Errorf("MDBList was sent %v (waited in vain for the search: %v), want one lookup by TMDB ID during it", mdblist.sent, gate.timedOut)
+				}
+				age := 0
+				for _, item := range h.itemRepo.items {
+					if item.AdvisoryAge != nil {
+						age = *item.AdvisoryAge
+					}
+				}
+				if age != tc.wantAge {
+					t.Errorf("stored advisory age = %d, want %d", age, tc.wantAge)
+				}
+			})
+		})
+	}
+}

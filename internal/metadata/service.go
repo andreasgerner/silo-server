@@ -1844,6 +1844,13 @@ func (s *MetadataService) processInternal(ctx context.Context, req ProcessReques
 	// item-level phase: an Identify, and a refresh whose local files conflict
 	// with an admin's Identify choice.
 	skipLocalProvider := req.Mode == ModeIdentify
+	var early map[*PluginProvider]*earlyDetails
+	defer func() {
+		for _, lookup := range early { // A run can end before it uses one.
+			lookup.stop()
+			<-lookup.done
+		}
+	}()
 
 	switch req.Mode {
 	case ModeInitialMatch:
@@ -2017,6 +2024,12 @@ func (s *MetadataService) processInternal(ctx context.Context, req ProcessReques
 			return resultsForQuery, remoteTransientError
 		}
 
+		// With a TMDB ID from the file name, the NFO or an earlier match, the run
+		// goes on to the details whatever the search finds, unless TMDB rejects
+		// the ID. TMDB's own details come with that search.
+		early = startEarlyDetails(ctx, itemChain, MetadataRequest{
+			ProviderIDs: accumulatedIDs, ContentType: contentType, Language: req.Language, FilePath: req.Hints.FilePath,
+		})
 		allResults, remoteTransientErr := searchProviders(searchQuery, skipLocalProvider)
 		// A dead NFO identity leaves the tag ids alone: when a provider
 		// rejected every id the NFO named, search again with the ids it
@@ -2473,13 +2486,6 @@ func (s *MetadataService) processInternal(ctx context.Context, req ProcessReques
 	// localMetadataUnreadable marks the levels where a fill-empty pass went on
 	// without a local sidecar it could not read (withLocalMetadataUnreadable).
 	var localMetadataUnreadable localArtworkLevel
-	var early map[*PluginProvider]*earlyDetails
-	defer func() {
-		for _, lookup := range early { // A run can end before it uses one.
-			lookup.stop()
-			<-lookup.done
-		}
-	}()
 	for i, p := range itemChain {
 		mp, ok := p.(MetadataProvider)
 		if !ok {
