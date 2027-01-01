@@ -98,13 +98,18 @@ It does not change the `auto` backend order. Verified progressive 4:2:0 AVC 8-bi
 and HEVC Main/Main10 sources decode to DRM PRIME frames, scale/convert through
 `scale_rkrga`, and encode with `h264_rkmpp` or `hevc_rkmpp`. Unknown profiles,
 interlaced sources and subtitle burn-in use CPU decoding and filtering with MPP
-encoding. SDR does not require Mali OpenCL. A configured render-device path is
+encoding. Real launches sample the first decoded frame and stream display
+matrices: rotated or unverified samples use CPU decoding to preserve autorotation.
+Later dynamic orientation changes are not covered by that first-frame check. SDR does not require Mali OpenCL. A configured render-device path is
 not an MPP selector: MPP opens its service device itself.
 
 The shared streaming and prepared-file builders use the same backend switches.
-Target encoders must pass real smoke encodes. A failed SDR MPP/RGA generation
-can retry with CPU decoding and MPP encoding, then full software; an MPP failure
-with CPU frames goes directly to software. Retain libx264 and libx265 for planner
+Target encoders must pass real smoke encodes. A failed SDR decoder/RGA generation
+can retry with CPU decoding and MPP encoding, then full software. An MPP encoder
+failure goes directly to full software, including a midstream failure after CPU
+decoding is already selected. Source-ineligible MPP HDR capabilities are removed
+before playback/download mode selection, preserving available software and other
+hardware backends. Retain libx264 and libx265 for planner
 admission and recovery. MPP uses capped VBR rather than preset/CRF controls; an
 uncapped target reuses the conservative resolution-based bitrate defaults.
 

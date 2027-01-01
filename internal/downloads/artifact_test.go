@@ -10,11 +10,50 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/Silo-Server/silo-server/internal/config"
 	"github.com/Silo-Server/silo-server/internal/downloadprepare"
 	"github.com/Silo-Server/silo-server/internal/models"
 	"github.com/Silo-Server/silo-server/internal/playback"
 	"github.com/Silo-Server/silo-server/internal/tonemap"
 )
+
+type rockchipFreezeSettings struct{}
+
+func (rockchipFreezeSettings) GetAll(context.Context) (map[string]string, error) {
+	return map[string]string{config.PlaybackTranscodeHardwareToneMapSettingKey: "true", config.PlaybackTranscodeSoftwareToneMapSettingKey: "true"}, nil
+}
+
+type rockchipFreezePreparer struct {
+	lifecycleTestPreparer
+	backend string
+}
+
+func (p *rockchipFreezePreparer) LocalFallbackAllowed(context.Context) bool { return false }
+func (p *rockchipFreezePreparer) ToneMapCapabilities(context.Context) (tonemap.ProbeResult, error) {
+	return tonemap.ProbeResult{Capabilities: tonemap.Capabilities{{Mode: tonemap.ModeHardware, Backend: p.backend, SourceKinds: []tonemap.SourceKind{tonemap.SourcePQ}}, {Mode: tonemap.ModeSoftware, Backend: tonemap.BackendSoftware, SourceKinds: []tonemap.SourceKind{tonemap.SourcePQ}}}}, nil
+}
+func (p *rockchipFreezePreparer) ToneMapModeAvailable(context.Context, tonemap.Mode, tonemap.SourceKind) (bool, error) {
+	return true, nil
+}
+func TestRockchipDownloadFreezeUsesSourceEligibleMode(t *testing.T) {
+	for _, backend := range []string{"rkmpp", "vaapi"} {
+		t.Run(backend, func(t *testing.T) {
+			file := &models.MediaFile{ID: 1, CodecVideo: "av1", VideoTracks: []models.VideoTrack{{Codec: "av1", Profile: "Main", BitDepth: 10, Width: 1920, Height: 1080, VideoRange: "HDR10", ColorTransfer: "smpte2084"}}}
+			manager := &ArtifactManager{preparer: &rockchipFreezePreparer{backend: backend}, settings: rockchipFreezeSettings{}}
+			target, err := manager.resolveToneMapTarget(t.Context(), file, playback.PrepareTarget{CodecVideo: "h264"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := tonemap.ModeHardware
+			if backend == "rkmpp" {
+				want = tonemap.ModeSoftware
+			}
+			if target.ToneMapMode != want {
+				t.Fatalf("froze %s, want %s", target.ToneMapMode, want)
+			}
+		})
+	}
+}
 
 func TestParamsHashStableAndDistinct(t *testing.T) {
 	params := paramsHashParams{

@@ -56,6 +56,11 @@ func TestPrepareFileRetriesRejectedDecodeOnCPU(t *testing.T) {
 				t.Fatalf("write fake ffmpeg: %v", err)
 			}
 
+			if tt.backend == transcodeHWRKMPP {
+				if err := os.WriteFile(ffprobePathFromFFmpeg(script), []byte("#!/bin/sh\nprintf '%s' '{\"streams\":[{}],\"frames\":[{}]}'\n"), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
 			sink := &prepareGPUCountSink{}
 			err := PrepareFile(context.Background(), TranscodeOpts{
 				InputPath:           "/media/movie.mkv",

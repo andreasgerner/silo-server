@@ -522,6 +522,11 @@ func (m *ArtifactManager) resolveToneMapTarget(ctx context.Context, file *models
 		capabilityErr = errors.Join(capabilityErr, result.err)
 	}
 	capabilityErr = errors.Join(capabilityErr, probeCtx.Err())
+	capabilities.Capabilities = playback.ToneMapCapabilitiesForFile(capabilities.Capabilities, file)
+	localCapabilities = playback.ToneMapCapabilitiesForFile(localCapabilities, file)
+	eligibleRemoteCapabilities := playback.ToneMapCapabilitiesForFile(remoteCapabilities, file)
+	remoteFiltered := len(eligibleRemoteCapabilities) != len(remoteCapabilities)
+	remoteCapabilities = eligibleRemoteCapabilities
 	var mode tonemap.Mode
 	capacityProvider, capacityAware := m.preparer.(toneMapCapacityProvider)
 	if capacityAware {
@@ -531,6 +536,9 @@ func (m *ArtifactManager) resolveToneMapTarget(ctx context.Context, file *models
 			}
 			remoteAvailable, capacityErr := capacityProvider.ToneMapModeAvailable(probeCtx, candidate, kind)
 			capabilityErr = errors.Join(capabilityErr, capacityErr)
+			if remoteFiltered && !remoteCapabilities.Supports(candidate, kind) {
+				remoteAvailable = false
+			}
 			if localCapabilities.Supports(candidate, kind) || remoteAvailable {
 				mode = candidate
 				break

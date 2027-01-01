@@ -192,12 +192,16 @@ func TestRKMPPStartupFailureStages(t *testing.T) {
 		{"decoder", "[hevc] Failed setup for format drm_prime: hwaccel initialisation returned error.", false, 2},
 		{"RGA", "[Parsed_scale_rkrga_0] Failed to process frame", false, 2},
 		{"MPP encoder", "[h264_rkmpp @ 0x1] Could not open encoder", true, 1},
+		{"MPP encoder with GPU decode", "[h264_rkmpp @ 0x1] Failed to encode frame", false, 1},
 		{"unrelated", "No space left on device", false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := TranscodeOpts{HWAccel: "rkmpp", SourceVideoCodec: "hevc", SourceVideoProfile: "Main", SourceVideoBitDepth: 8, SourceVideoProgressive: true, SourceVideoWidth: 1920, SourceVideoHeight: 1080, TargetCodecVideo: "h264", SoftwareVideoDecode: tc.cpu}
 			cause := classifyGenerationFailure(errors.New("exit"), opts, tc.stderr)
 			p := NewSoftwareDecodeRetryPipeline(opts, cause)
+			if strings.Contains(tc.name, "MPP encoder") && IsHardwareDecodeUnsupported(cause) {
+				t.Fatal("MPP encoder failure was misclassified as a decoder failure")
+			}
 			stages := 0
 			for p.Enabled() {
 				current := p.Current()

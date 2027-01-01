@@ -3,6 +3,7 @@ package playback
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -687,7 +688,7 @@ func StartTranscode(ctx context.Context, opts TranscodeOpts) (*TranscodeSession,
 	if opts.SegmentDuration <= 0 {
 		opts.SegmentDuration = defaultSegmentDuration
 	}
-	opts = normalizeTranscodeOptsContext(ctx, opts)
+	opts = resolveRKMPPRotation(ctx, normalizeTranscodeOptsContext(ctx, opts))
 	if err := validateToneMapOpts(opts); err != nil {
 		return nil, err
 	}
@@ -1124,6 +1125,50 @@ func resolveRKMPPDecode(opts TranscodeOpts) TranscodeOpts {
 	if !knownScaleProfile(opts) || !opts.SourceVideoProgressive || opts.SourceVideoWidth <= 0 || opts.SourceVideoHeight <= 0 ||
 		opts.SubtitleBurnIn && opts.SubtitleTrackIndex >= 0 {
 		opts.SoftwareVideoDecode = true
+	}
+	return opts
+}
+
+// ToneMapCapabilitiesForFile excludes experimental MPP routes whose source
+// cannot use DRM decoding, before playback or download freezes its mode.
+func ToneMapCapabilitiesForFile(capabilities tonemap.Capabilities, file *models.MediaFile) tonemap.Capabilities {
+	codec, profile, depth := SourceVideoTranscodeFacts(file)
+	width, height := SourceVideoDimensions(file)
+	opts := TranscodeOpts{SourceVideoCodec: codec, SourceVideoProfile: profile, SourceVideoBitDepth: depth,
+		SourceVideoWidth: width, SourceVideoHeight: height, SourceVideoProgressive: SourceVideoProgressive(file)}
+	if !resolveRKMPPDecode(opts).SoftwareVideoDecode {
+		return capabilities
+	}
+	return slices.DeleteFunc(slices.Clone(capabilities), func(capability tonemap.Capability) bool {
+		return capability.Mode == tonemap.ModeHardware && capability.Backend == transcodeHWRKMPP
+	})
+}
+
+// resolveRKMPPRotation samples stream and decoded-frame matrices before launch.
+// The scanner stores no rotation field. Unverified samples keep autorotation on
+// CPU frames instead of silently showing a sideways hardware-decoded picture.
+func resolveRKMPPRotation(ctx context.Context, opts TranscodeOpts) TranscodeOpts {
+	if opts.HWAccel != transcodeHWRKMPP || opts.SoftwareVideoDecode || skipsVideoHardware(opts) {
+		return opts
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, hwProbeCommandTimeout)
+	defer cancel()
+	args := append(localMediaInputRestrictions(), "-v", "error", "-threads", "1", "-select_streams", "V:0", "-read_intervals", "%+#1",
+		"-show_entries", "stream_side_data=side_data_type:frame_side_data=side_data_type", "-of", "json", "-i", opts.InputPath)
+	data, err := fspath.CommandContext(probeCtx, mediaprobe.FFprobePathFromFFmpeg(opts.FFmpegPath), args...).Output()
+	var media struct {
+		Streams []mediaprobe.Stream `json:"streams"`
+		Frames  []mediaprobe.Stream `json:"frames"`
+	}
+	if err != nil || json.Unmarshal(data, &media) != nil || len(media.Streams) != 1 || len(media.Frames) != 1 {
+		opts.SoftwareVideoDecode = true
+		return opts
+	}
+	for _, side := range append(media.Streams[0].SideDataList, media.Frames[0].SideDataList...) {
+		if strings.Contains(strings.ToLower(side.SideDataType), "displaymatrix") || strings.EqualFold(side.SideDataType, "Display Matrix") {
+			opts.SoftwareVideoDecode = true
+			break
+		}
 	}
 	return opts
 }
@@ -6433,7 +6478,7 @@ func (s *TranscodeSession) gpuDecodeFailedFilterSetupLocked() bool {
 		return false
 	}
 	if s.opts.HWAccel == transcodeHWRKMPP {
-		return rkmppExecutionFailure(s.opts, s.stderr.String())
+		return !rkmppEncoderFailure(s.opts, s.stderr.String()) && rkmppExecutionFailure(s.opts, s.stderr.String())
 	}
 	if s.opts.HWAccel != transcodeHWQSV && s.opts.HWAccel != transcodeHWVAAPI {
 		return false
@@ -6443,6 +6488,11 @@ func (s *TranscodeSession) gpuDecodeFailedFilterSetupLocked() bool {
 	// Keep the decoder when changing the compositor can fix the failure.
 	return strings.Contains(stderr, ffmpegAV1HardwareDecodeUnavailable) ||
 		(strings.Contains(stderr, ffmpegFilterSetupFailure) && !gpuCompositeFailure(s.opts, stderr))
+}
+
+func (s *TranscodeSession) rkmppEncoderFailedLocked() bool {
+	return !s.running && s.waitErr != nil && s.stderr != nil &&
+		rkmppEncoderFailure(s.opts, s.stderr.String())
 }
 
 // gpuCompositeFailedLocked reports a GPU subtitle failure. A restart can
@@ -6468,7 +6518,7 @@ func (s *TranscodeSession) crashState() (crashed, restartsOnCPU bool) {
 	if s.running || s.waitErr == nil {
 		return false, false
 	}
-	return true, s.gpuDecodeFailedFilterSetupLocked() || s.gpuCompositeFailedLocked() || s.gpuSubtitleScaleFailedLocked()
+	return true, s.rkmppEncoderFailedLocked() || s.gpuDecodeFailedFilterSetupLocked() || s.gpuCompositeFailedLocked() || s.gpuSubtitleScaleFailedLocked()
 }
 
 // restartToneMapValidationTimeout bounds the tone-map source recheck on a
@@ -6507,12 +6557,18 @@ func (s *TranscodeSession) restart(
 	flight := &restartFlight{done: make(chan struct{}), startSegment: startSegment}
 	s.restarting = flight
 	opts := s.opts
+	encodeOnCPU := s.rkmppEncoderFailedLocked()
 	scaleFailed := s.gpuSubtitleScaleFailedLocked()
 	compositeOnCPU := !scaleFailed && s.gpuCompositeFailedLocked()
 	decodeOnCPU := !scaleFailed && s.gpuDecodeFailedFilterSetupLocked()
 	cancelCurrent := s.cancel
 	done := s.done
 	s.mu.Unlock()
+	if encodeOnCPU {
+		// The MPP encoder failed; changing only the decoder would repeat it.
+		opts.HWAccel = transcodeHWNone
+		opts.SoftwareVideoDecode = true
+	}
 	if scaleFailed {
 		opts.gpuSubtitleScaleFailed = true
 	}

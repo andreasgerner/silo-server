@@ -3,6 +3,7 @@ package playback
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -270,6 +271,31 @@ func TestLocalExitMonitorRestartsFilterReinitFailureOnCPUDecode(t *testing.T) {
 					t.Fatalf("the restart did not resume at the client's position:\n%s", restart)
 				}
 			})
+		})
+	}
+}
+
+func TestRKMPPEncoderCrashRestartsInSoftware(t *testing.T) {
+	for _, cpuDecode := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cpu_decode_%v", cpuDecode), func(t *testing.T) {
+			s := newFakeFFmpegSession(t)
+			s.opts.HWAccel = transcodeHWRKMPP
+			s.opts.SoftwareVideoDecode = cpuDecode
+			s.opts.TargetCodecVideo = "h264"
+			s.opts.SegmentDuration = 2
+			s.waitErr = errors.New("MPP encoder exited")
+			s.stderr = newBoundedTailBuffer(0)
+			_, _ = s.stderr.Write([]byte("[h264_rkmpp @ 0x1] Failed to encode frame"))
+			if crashed, recoverable := s.crashState(); !crashed || !recoverable {
+				t.Fatal("MPP encoder failure was not recoverable")
+			}
+			if err := s.Restart(t.Context(), 0, 0); err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			if opts := s.Opts(); opts.HWAccel != transcodeHWNone || !opts.SoftwareVideoDecode {
+				t.Fatalf("encoder restart repeated MPP: %+v", opts)
+			}
 		})
 	}
 }

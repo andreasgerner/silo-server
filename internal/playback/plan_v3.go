@@ -1498,7 +1498,7 @@ func resolveToneMapRecipeV3(input PlannerInputV3, source SourceDescriptorV3, hls
 	if hlsRegistry == nil || !hlsRegistry.Available(TransformationHDRToSDRToneMapV3) {
 		return recipe
 	}
-	recipe.mode = input.hlsToneMapCapabilities().PreferredMode(policy, resolution.Kind)
+	recipe.mode = ToneMapCapabilitiesForFile(input.hlsToneMapCapabilities(), file).PreferredMode(policy, resolution.Kind)
 	recipe.ok = recipe.mode != ""
 	return recipe
 }

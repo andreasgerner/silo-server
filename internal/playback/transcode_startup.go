@@ -482,6 +482,13 @@ func gpuSubtitleScaleFailure(opts TranscodeOpts, stderr string) bool {
 	return stderrMentionsFilter(stderr, filter) || strings.Contains(stderr, filter+":")
 }
 
+var errHardwareEncoderUnsupported = errors.New("hardware encoder failed")
+
+func rkmppEncoderFailure(opts TranscodeOpts, stderr string) bool {
+	return opts.HWAccel == transcodeHWRKMPP && opts.ToneMapMode == "" &&
+		(stderrMentionsFilter(stderr, "h264_rkmpp") || stderrMentionsFilter(stderr, "hevc_rkmpp"))
+}
+
 // Restrict backend-specific retries to actual MPP/RGA errors, not source,
 // filesystem or generic graph failures. Hardware HDR keeps its frozen route.
 func rkmppExecutionFailure(opts TranscodeOpts, stderr string) bool {
@@ -496,6 +503,9 @@ func rkmppExecutionFailure(opts TranscodeOpts, stderr string) bool {
 // classifyGenerationFailure keeps the original diagnostics and identifies
 // which part of the GPU subtitle graph can be retried independently.
 func classifyGenerationFailure(err error, opts TranscodeOpts, stderr string) error {
+	if err != nil && rkmppEncoderFailure(opts, stderr) {
+		return errors.Join(err, errHardwareEncoderUnsupported)
+	}
 	if err != nil && rkmppExecutionFailure(opts, stderr) {
 		return &hardwareDecodeUnsupportedError{err: err}
 	}
@@ -567,6 +577,13 @@ func NewSoftwareDecodeRetryPipeline(failed TranscodeOpts, cause error) *AutoTran
 			pipeline.stages = append(pipeline.stages, autoTranscodeMixed, autoTranscodeSoftware)
 		}
 		pipeline.cacheKey = autoTranscodePipelineCacheKey(retry)
+		return pipeline
+	}
+	if failed.HWAccel == transcodeHWRKMPP && failed.ToneMapMode == "" && !skipsVideoHardware(failed) && errors.Is(cause, errHardwareEncoderUnsupported) {
+		retry.HWAccel = HWAccelNone
+		retry.SoftwareVideoDecode = true
+		pipeline := newResolvedAutoTranscodePipeline(retry, newAutoTranscodePipelineCache())
+		pipeline.stages = []autoTranscodeStage{autoTranscodeSoftware}
 		return pipeline
 	}
 	if failed.HWAccel == transcodeHWRKMPP && failed.ToneMapMode == "" && !skipsVideoHardware(failed) && IsHardwareDecodeUnsupported(cause) {

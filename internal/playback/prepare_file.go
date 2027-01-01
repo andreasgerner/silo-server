@@ -436,7 +436,7 @@ func PrepareFile(ctx context.Context, opts TranscodeOpts, outputPath string) err
 	if outputPath == "" {
 		return fmt.Errorf("prepare-file: empty output path")
 	}
-	opts = normalizeTranscodeOptsContext(ctx, opts)
+	opts = resolveRKMPPRotation(ctx, normalizeTranscodeOptsContext(ctx, opts))
 	if err := validateToneMapOpts(opts); err != nil {
 		return fmt.Errorf("prepare-file: %w", err)
 	}
