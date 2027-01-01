@@ -1,4 +1,4 @@
-# Experimental override for a locally built Rockchip-capable Silo image.
+# Rockchip device and optional Mali runtime configuration.
 # docker compose -f docker-compose.yml -f docker-compose.rockchip.yml up -d
 # Do not use with the stock image: the server backend and FFmpeg build must
 # both contain RKMPP support. The operator supplies a Mali runtime compatible

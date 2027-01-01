@@ -20,7 +20,7 @@ func SourceParameters(kind SourceKind) string {
 	return "setparams=" + rangeParameter + "color_primaries=" + SourcePrimaries(kind) + ":color_trc=" + SourceTransfer(kind) + ":colorspace=" + SourceMatrix(kind)
 }
 
-// RKMPPSourceKindSupported restricts the experimental Mali route to the
+// RKMPPSourceKindSupported restricts the Mali route to the
 // limited-range BT.2020 PQ/HLG signals exercised on Rockchip hardware.
 func RKMPPSourceKindSupported(kind SourceKind) bool {
 	return kind == SourcePQ || kind == SourceHLG

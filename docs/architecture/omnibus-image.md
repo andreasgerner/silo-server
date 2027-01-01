@@ -201,10 +201,11 @@ none of the init, so code in the binary must not rely on what the init does:
 How to deploy this way is in the user manual:
 [Run Silo without root](https://siloserver.org/docs/docker#run-silo-without-root).
 
-## Experimental Rockchip runtime
+## Rockchip runtime
 
-`docker-compose.rockchip.yml` is an explicit override for the fork's custom
-backend and FFmpeg build, not the published stock image. It passes the MPP, RGA,
+`docker-compose.rockchip.yml` configures Rockchip device access and the optional
+Mali runtime. It requires an image containing both the RKMPP server backend and
+a Rockchip-capable Silo FFmpeg build. It passes the MPP, RGA,
 DRM and Mali devices without privileged mode. `systempaths=unconfined` unmasks
 kernel paths used for MPP SoC identification; `apparmor=unconfined` removes the
 container's AppArmor confinement. These are security trade-offs, not host
@@ -215,7 +216,7 @@ nodes. It does not chmod them or add Silo to the root group. Hosts with
 root-only required devices need a deliberate host permission policy; startup
 must not make device nodes world-writable.
 
-MPP/RGA are statically linked in the experimental FFmpeg artifact. Mali OpenCL
+MPP/RGA are statically linked in the Rockchip-capable Silo FFmpeg artifact. Mali OpenCL
 is optional and separate: SDR decode/encode/scaling need no Mali runtime, while
 GPU HDR conversion requires a userspace library compatible with the host driver.
 The operator supplies it read-only through `SILO_ROCKCHIP_OPENCL_LIBRARY`.

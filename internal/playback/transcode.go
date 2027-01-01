@@ -1129,7 +1129,7 @@ func resolveRKMPPDecode(opts TranscodeOpts) TranscodeOpts {
 	return opts
 }
 
-// ToneMapCapabilitiesForFile excludes experimental MPP routes whose source
+// ToneMapCapabilitiesForFile excludes MPP routes whose source
 // cannot use DRM decoding, before playback or download freezes its mode.
 func ToneMapCapabilitiesForFile(capabilities tonemap.Capabilities, file *models.MediaFile) tonemap.Capabilities {
 	codec, profile, depth := SourceVideoTranscodeFacts(file)

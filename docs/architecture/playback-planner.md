@@ -90,9 +90,9 @@ in `internal/playback/plan_refusal_v3.go`, not from reason strings:
 and the `SettingsDependentRefusal` field. A new refusal, or a change to which
 reason a cause reports, must keep those answers right.
 
-## Experimental Rockchip execution
+## Rockchip execution
 
-The fork's `rkmpp` backend is an explicit local-server experiment related to
+The `rkmpp` backend provides opt-in local-server hardware acceleration related to
 [upstream idea #4028](https://github.com/Silo-Server/silo-server/discussions/4028).
 It does not change the `auto` backend order. Verified progressive 4:2:0 AVC 8-bit
 and HEVC Main/Main10 sources decode to DRM PRIME frames, scale/convert through
@@ -125,7 +125,7 @@ hardware HDR failure never drops conversion while still tagging output as SDR.
 Software HDR retains CPU encoding.
 
 The admin backend picker, remote-node override schema and RKNN/NPU inference
-remain outside this experiment. There is no MPP device balancing or allocation
+are not included in this change. There is no MPP device balancing or allocation
 identity. Cluster workers still inherit the global setting unless overridden;
 test each worker's probes and fallback before enabling it. A full Linux ARM64
 server image built on a Mac and ran isolated HTTP API-to-media tests on Orange Pi 5:
