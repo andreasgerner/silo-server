@@ -127,6 +127,10 @@ Software HDR retains CPU encoding.
 The admin backend picker, remote-node override schema and RKNN/NPU inference
 remain outside this experiment. There is no MPP device balancing or allocation
 identity. Cluster workers still inherit the global setting unless overridden;
-test each worker's probes and fallback before enabling it. Physical FFmpeg checks
-on one RK3588-family device do not establish support on other models, absolute
-color accuracy, sustained performance or end-to-end server deployment readiness.
+test each worker's probes and fallback before enabling it. A full Linux ARM64
+server image built on a Mac and ran isolated HTTP API-to-media tests on Orange Pi 5:
+fresh setup, synthetic library scan, forced SDR/PQ/HLG H.264 HLS plans,
+authenticated manifest/segment reads, strict media decoding and session stop.
+Logs confirmed MPP decode/RGA/encode and Mali OpenCL HDR, with no software fallback.
+The live deployment was unchanged. This does not establish native-client UI,
+full-movie stability, other Rockchip models or absolute color accuracy.
