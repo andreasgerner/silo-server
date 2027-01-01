@@ -1118,6 +1118,23 @@ func sourceIsHEVCMain10(opts TranscodeOpts) bool {
 		opts.SourceVideoBitDepth == 10
 }
 
+// resolveRKMPPDecode limits DRM frames to verified progressive 4:2:0 AVC/HEVC
+// sources. CPU subtitle composition and unverified profiles retain MPP encode.
+func resolveRKMPPDecode(opts TranscodeOpts) TranscodeOpts {
+	if !knownScaleProfile(opts) || !opts.SourceVideoProgressive || opts.SourceVideoWidth <= 0 || opts.SourceVideoHeight <= 0 ||
+		opts.SubtitleBurnIn && opts.SubtitleTrackIndex >= 0 {
+		opts.SoftwareVideoDecode = true
+	}
+	return opts
+}
+
+func rkmppScaleSize(opts TranscodeOpts) (width, height int) {
+	if height, scaled := scaleTargetHeight(opts.TargetResolution); scaled && sourceNeedsScale(opts) && opts.SourceVideoWidth > 0 && opts.SourceVideoHeight > 0 {
+		return max(scaledEvenWidth(opts.SourceVideoWidth, opts.SourceVideoHeight, height), 2), height
+	}
+	return 0, 0
+}
+
 // normalizeTranscodeOpts resolves source-specific decode safety and the
 // configured hardware execution mode in one place. Every FFmpeg entry point
 // must pass through this helper so streaming and prepared-file recipes cannot
@@ -1130,11 +1147,10 @@ func normalizeTranscodeOptsContext(ctx context.Context, opts TranscodeOpts) Tran
 	opts.EncoderHWAccel = ""
 	opts.FFmpegPath = ResolveFFmpegPath(opts.FFmpegPath)
 	if opts.HWAccel == transcodeHWRKMPP {
-		// Encoding only: MPP opens its own service device. Do not allocate a
-		// DRM render node or send hardware frames through software filters.
-		opts.SoftwareVideoDecode = true
+		// MPP opens its service device, not the configured DRM render node.
 		opts.HWDevice = ""
 		opts.AvoidHWDevice = ""
+		opts = resolveRKMPPDecode(opts)
 	}
 	opts = resolveSoftwareVideoDecode(opts)
 	if opts.gpuDecodeFailed {
@@ -1189,6 +1205,11 @@ func validateToneMapOpts(opts TranscodeOpts) error {
 		case transcodeHWNVENC:
 			if !tonemap.IsCUDAFilter(opts.ToneMapFilter) {
 				return fmt.Errorf("unsupported nvenc tone-map filter %q", opts.ToneMapFilter)
+			}
+		case transcodeHWRKMPP:
+			if opts.ToneMapFilter != tonemap.HardwareFilterSiloOpenCL ||
+				!tonemap.RKMPPSourceKindSupported(opts.ToneMapSourceKind) || resolveRKMPPDecode(opts).SoftwareVideoDecode {
+				return fmt.Errorf("rkmpp hardware tone mapping requires verified progressive AVC/HEVC PQ or HLG without subtitle burn-in; replan software tone mapping")
 			}
 		case transcodeHWVideoToolbox:
 			if !tonemap.IsVideoToolboxFilter(opts.ToneMapFilter) {
@@ -1734,6 +1755,8 @@ func transcodeDisablesAutorotate(opts TranscodeOpts) bool {
 	switch opts.HWAccel {
 	case transcodeHWQSV:
 		return true
+	case transcodeHWRKMPP:
+		return !opts.SoftwareVideoDecode
 	case transcodeHWNVENC:
 		return !opts.SoftwareVideoDecode && opts.nvdecHigh10 == nil
 	case transcodeHWVAAPI:
@@ -1918,6 +1941,13 @@ func appendToneMapSegmentBoundaryArgs(args []string, opts TranscodeOpts, expr st
 // The caller must resolve "auto" via ResolveHWAccel before calling this.
 func appendHWAccelArgs(args []string, opts TranscodeOpts) []string {
 	switch opts.HWAccel {
+	case transcodeHWRKMPP:
+		if opts.ToneMapMode == tonemap.ModeHardware {
+			args = append(args, tonemap.RKMPPToneMapDeviceArgs()...)
+		}
+		if !opts.SoftwareVideoDecode {
+			return append(args, "-hwaccel", transcodeHWRKMPP, "-hwaccel_output_format", "drm_prime", "-noautorotate")
+		}
 	case "qsv":
 		hwDevice := PickRenderDevice(opts.HWDevice)
 		if hwDevice == "" {
@@ -2245,6 +2275,8 @@ func qsvFullSizeHDR(opts TranscodeOpts) bool {
 func appendToneMapHWVideoArgs(args []string, opts TranscodeOpts, codec string, hasBitrateCap bool) ([]string, bool) {
 	preset := toneMapVideoPreset(opts, opts.HWAccel)
 	switch {
+	case opts.HWAccel == transcodeHWRKMPP && (codec == transcodeCodecH264 || codec == transcodeCodecHEVC):
+		return appendRKMPPVideoArgs(args, opts, codec), true
 	case opts.HWAccel == transcodeHWQSV && codec == transcodeCodecH264:
 		args = append(args, "-c:v", "h264_qsv", "-preset", preset)
 		if !opts.preparedFileEncode {
@@ -2461,15 +2493,17 @@ func appendVideoArgs(args []string, opts TranscodeOpts) []string {
 	return args
 }
 
-// appendRKMPPVideoArgs deliberately uses only the portable MPP VBR options.
-// Software filters hand 8-bit system-memory frames to the encoder; no RGA or
-// DRM upload graph has been validated. TranscodePreset does not apply to MPP.
+// appendRKMPPVideoArgs shares portable MPP VBR options for DRM and software
+// frames. TranscodePreset does not apply to MPP.
 func appendRKMPPVideoArgs(args []string, opts TranscodeOpts, codec string) []string {
 	profile := h264HighProfileV3
 	if codec == transcodeCodecHEVC {
 		profile = hevcMainProfileV3
 	}
-	args = append(args, "-c:v", codec+"_rkmpp", "-rc_mode", "VBR", "-pix_fmt", pixelFormatYUV420P, "-profile:v", profile)
+	args = append(args, "-c:v", codec+"_rkmpp", "-rc_mode", "VBR", "-profile:v", profile)
+	if opts.SoftwareVideoDecode && opts.ToneMapMode != tonemap.ModeHardware {
+		args = append(args, "-pix_fmt", pixelFormatYUV420P)
+	}
 	// Reuse the conservative resolution-based bitrate defaults, not CRF.
 	return appendCappedVBRArgs(args, videoToolboxTargetBitrateKbps(opts))
 }
@@ -2930,6 +2964,9 @@ func appendSDRVideoFilterArgs(args []string, opts TranscodeOpts) []string {
 		return appendBitmapSubtitleBurnInArgs(args, opts)
 	case opts.SubtitleBurnIn && opts.SubtitleTrackIndex >= 0:
 		return appendSubtitleBurnInArgs(args, opts)
+	case opts.HWAccel == transcodeHWRKMPP && !opts.SoftwareVideoDecode:
+		width, height := rkmppScaleSize(opts)
+		return append(args, "-vf", tonemap.RKMPPScaleFilter(width, height, "nv12"))
 	case opts.HWAccel == "qsv" && opts.SoftwareVideoDecode:
 		return append(args, "-vf", qsvSoftwareDecodeFilter(opts.TargetResolution))
 	case opts.HWAccel == "vaapi" && opts.SoftwareVideoDecode:
@@ -3171,6 +3208,9 @@ func toneMapScaleFilter(opts TranscodeOpts) string {
 		return softwareToneMapScaledFilter(opts, opts.ToneMapFilter)
 	case tonemap.ModeHardware:
 		switch opts.HWAccel {
+		case transcodeHWRKMPP:
+			width, height := rkmppScaleSize(opts)
+			return tonemap.RKMPPToneMapFilter(opts.ToneMapSourceKind, width, height)
 		case transcodeHWQSV:
 			height, _ := scaleTargetHeight(opts.TargetResolution)
 			return softwareToneMapUploadFilter(opts) + tonemap.IntelFilter(opts.ToneMapFilter, opts.ToneMapSourceKind, height) + "," + tonemap.QSVInteropFilter() + "," + tonemap.HDRMetadataRemovalFilter()
@@ -6391,6 +6431,9 @@ const ffmpegFilterSetupFailure = "Error reinitializing filters!"
 func (s *TranscodeSession) gpuDecodeFailedFilterSetupLocked() bool {
 	if s.running || s.waitErr == nil || s.stderr == nil || s.opts.SoftwareVideoDecode || s.opts.gpuDecodeFailed {
 		return false
+	}
+	if s.opts.HWAccel == transcodeHWRKMPP {
+		return rkmppExecutionFailure(s.opts, s.stderr.String())
 	}
 	if s.opts.HWAccel != transcodeHWQSV && s.opts.HWAccel != transcodeHWVAAPI {
 		return false

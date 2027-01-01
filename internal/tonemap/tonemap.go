@@ -27,6 +27,7 @@ const (
 	BackendVAAPI        = "vaapi"
 	BackendNVENC        = "nvenc"
 	BackendVideoToolbox = "videotoolbox"
+	BackendRKMPP        = "rkmpp"
 
 	DynamicRangeHDRUnknown  = "hdr_unknown"
 	DynamicRangeSDR         = "sdr"

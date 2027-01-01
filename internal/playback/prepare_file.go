@@ -576,7 +576,8 @@ func PrepareFile(ctx context.Context, opts TranscodeOpts, outputPath string) err
 		if errors.Is(err, errRemuxSourceEndedEarly) {
 			return err
 		}
-		if retryAccel := StartupRetryHWAccel(opts); retryAccel != opts.HWAccel {
+		if retryAccel := StartupRetryHWAccel(opts); retryAccel != opts.HWAccel &&
+			!(opts.HWAccel == transcodeHWRKMPP && IsHardwareDecodeUnsupported(err)) {
 			slog.WarnContext(ctx, "prepared encode failed; retrying with software encoding",
 				"hw_accel", opts.HWAccel, "output", outputPath, "error", err)
 			logs.event("retrying with software encoding", "")

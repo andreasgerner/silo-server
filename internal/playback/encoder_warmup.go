@@ -226,7 +226,7 @@ func hardwareTargetSmokeEncodeArgs(backend, device, codec string) []string {
 		base = append(base, "-vf", "hwupload", "-frames:v", "1", "-an", "-c:v", codec+"_"+backend)
 	case transcodeHWRKMPP:
 		base = append(base, "-frames:v", "1", "-an")
-		base = appendRKMPPVideoArgs(base, TranscodeOpts{TargetBitrateKbps: 2000}, codec)
+		base = appendRKMPPVideoArgs(base, TranscodeOpts{TargetBitrateKbps: 2000, SoftwareVideoDecode: true}, codec)
 	}
 	return append(base, "-f", "null", "-")
 }

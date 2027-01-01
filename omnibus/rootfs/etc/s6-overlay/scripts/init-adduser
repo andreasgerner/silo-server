@@ -32,7 +32,7 @@ done
 
 # Devices bind-mounted from the host carry host group ids. Create a matching
 # group when none exists so the silo user can open them.
-for dev in /dev/dri/* /dev/nvidia*; do
+for dev in /dev/dri/* /dev/nvidia* /dev/mali0 /dev/rga /dev/mpp_service /dev/dma_heap/*; do
   [[ -c "$dev" ]] || continue
   gid="$(stat -c %g "$dev")"
   [[ "$gid" == 0 ]] && continue

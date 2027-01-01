@@ -2,6 +2,10 @@
 # shellcheck shell=bash
 set -euo pipefail
 export HOME=/config/silo
+if [[ -n "${SILO_ROCKCHIP_OPENCL_LIBRARY:-}" ]]; then
+  /etc/silo-omnibus/configure-rockchip-opencl
+  export OCL_ICD_VENDORS="${SILO_ROCKCHIP_OPENCL_ICD_DIR:-/run/silo-rockchip-opencl}"
+fi
 # Silo reads an optional .env from its working directory.
 cd /config/silo
 # Pass an explicit NET_ADMIN grant across the uid change. Silo confines it to

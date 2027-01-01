@@ -468,7 +468,7 @@ func (cache *autoTranscodePipelineCache) removeOldestLocked() {
 // isHardwareTranscodeBackend reports whether a resolved backend encodes on a GPU.
 func isHardwareTranscodeBackend(hwAccel string) bool {
 	switch hwAccel {
-	case transcodeHWQSV, transcodeHWVAAPI, transcodeHWNVENC, transcodeHWVideoToolbox:
+	case transcodeHWQSV, transcodeHWVAAPI, transcodeHWNVENC, transcodeHWVideoToolbox, transcodeHWRKMPP:
 		return true
 	default:
 		return false

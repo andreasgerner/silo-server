@@ -325,7 +325,7 @@ func probeCacheKey(generation uint64, ffmpegPath, hardwareBackend, hardwareDevic
 	device := strings.TrimSpace(hardwareDevice)
 	driverIdentities := make([]string, 0)
 	switch backend {
-	case BackendQSV, BackendVAAPI, BackendNVENC, BackendVideoToolbox:
+	case BackendQSV, BackendVAAPI, BackendNVENC, BackendVideoToolbox, BackendRKMPP:
 		devices := probeDevices(device, backend)
 		driverIdentities = make([]string, 0, len(devices))
 		for _, configuredDevice := range devices {
@@ -428,7 +428,7 @@ func CapabilitiesComplete(capabilities Capabilities, hardwareBackend string) boo
 	}
 	backend := strings.ToLower(strings.TrimSpace(hardwareBackend))
 	switch backend {
-	case BackendQSV, BackendVAAPI, BackendNVENC, BackendVideoToolbox:
+	case BackendQSV, BackendVAAPI, BackendNVENC, BackendVideoToolbox, BackendRKMPP:
 		return capabilityCoversAllSourceKinds(capabilities, ModeHardware, backend)
 	default:
 		return true
@@ -442,7 +442,11 @@ func capabilityCoversAllSourceKinds(capabilities Capabilities, mode Mode, backen
 	if index < 0 {
 		return false
 	}
-	return !slices.ContainsFunc(requiredSourceKinds(capabilities[index].Filter), func(kind SourceKind) bool {
+	required := requiredSourceKinds(capabilities[index].Filter)
+	if backend == BackendRKMPP {
+		required = rkmppSourceKinds()
+	}
+	return !slices.ContainsFunc(required, func(kind SourceKind) bool {
 		return !slices.Contains(capabilities[index].SourceKinds, kind)
 	})
 }
@@ -454,7 +458,7 @@ func ProbeTotalTimeout(hardwareBackend, hardwareDevice string) time.Duration {
 	total := time.Duration(2+softwareCommandBudget()) * probeCommandTimeout
 	backend := strings.ToLower(strings.TrimSpace(hardwareBackend))
 	switch backend {
-	case BackendQSV, BackendVAAPI, BackendNVENC, BackendVideoToolbox:
+	case BackendQSV, BackendVAAPI, BackendNVENC, BackendVideoToolbox, BackendRKMPP:
 		hardwareCommandCount := hardwareCommandBudgetPerDevice(backend) * len(probeDevices(hardwareDevice, backend))
 		total += time.Duration(hardwareCommandCount) * hardwareProbeCommandTimeout(backend)
 	}
@@ -476,6 +480,8 @@ func softwareCommandBudget() int {
 // a server also prices a remote node's probe with it.
 func hardwareCommandBudgetPerDevice(backend string) int {
 	switch backend {
+	case BackendRKMPP:
+		return len(rkmppSourceKinds())
 	case BackendNVENC:
 		return len(smokeKindsForFilter(HardwareFilterSiloCUDA)) + len(smokeKindsForFilter(HardwareFilterCUDA))
 	case BackendQSV, BackendVAAPI:
@@ -669,7 +675,7 @@ func probeHardwareCapability(
 	var selectedKinds []SourceKind
 	selectedFailure := ""
 	for i, candidate := range listed {
-		smokeKinds := smokeKindsForFilter(candidate)
+		smokeKinds := hardwareSmokeKinds(backend, candidate)
 		if selectedFilter != "" && !betterProbeCandidate(selectedFilter, selectedKinds, candidate, smokeKinds) {
 			continue
 		}
@@ -750,6 +756,8 @@ func softwareFilterCandidates(filters []byte) []string {
 // stock FFmpeg fallback).
 func hardwareFilterCandidates(backend string, devices []string) []string {
 	switch backend {
+	case BackendRKMPP:
+		return []string{HardwareFilterSiloOpenCL}
 	case BackendQSV:
 		return []string{HardwareFilterSiloOpenCL, HardwareFilterOpenCL}
 	case BackendNVENC:
@@ -832,7 +840,7 @@ func hardwareSmokeSourceKinds(ctx context.Context, run *inventoryRunner, ffmpegP
 	if len(devices) == 0 {
 		return nil, "configured hardware device is not accessible on this node"
 	}
-	validated := smokeKindsForFilter(filter)
+	validated := hardwareSmokeKinds(backend, filter)
 	if shortCircuitOnFirstFailure && len(devices) > 1 && len(validated) > 0 {
 		// Test the opening SourcePQ kind across every device first so a mixed
 		// multi-GPU node short-circuits to the fallback in at most len(devices)
@@ -882,6 +890,9 @@ func hardwareProbeCommandTimeout(backend string) time.Duration {
 // probeDevices parses the configured device list and supplies the backend's
 // deterministic default when the setting is empty.
 func probeDevices(value, backend string) []string {
+	if backend == BackendRKMPP {
+		return []string{""} // MPP/Mali use their service device, not a render list.
+	}
 	parts := strings.Split(value, ",")
 	devices := make([]string, 0, len(parts))
 	for _, part := range parts {
@@ -944,6 +955,8 @@ func hardwareFilter(backend, hardwareDevice string) string {
 
 func hardwareFilterForDevices(backend string, devices []string) string {
 	switch backend {
+	case BackendRKMPP:
+		return HardwareFilterSiloOpenCL
 	case BackendQSV:
 		return HardwareFilterOpenCL
 	case BackendNVENC:
@@ -988,6 +1001,9 @@ func hasToken(output []byte, token string) bool {
 // cannot match "tonemap_cuda" by substring.
 func hardwareProbeAvailable(backend, filter string, filters, encoders []byte) bool {
 	switch backend {
+	case BackendRKMPP:
+		return filter == HardwareFilterSiloOpenCL && FilterListingHas(filters, filter) && FilterListingHas(filters, "hwmap") &&
+			FilterListingHas(filters, "scale_rkrga") && FilterListingHas(filters, "sidedata") && hasToken(encoders, "h264_rkmpp")
 	case BackendQSV:
 		return intelOpenCLFiltersListed(filter, filters) && hasToken(encoders, "h264_qsv")
 	case BackendVAAPI:
@@ -1016,6 +1032,15 @@ func hardwareProbeAvailable(backend, filter string, filters, encoders []byte) bo
 func intelOpenCLFiltersListed(filter string, filters []byte) bool {
 	return IsOpenCLFilter(filter) && FilterListingHas(filters, filter) && FilterListingHas(filters, "hwmap") && FilterListingHas(filters, "scale_vaapi") &&
 		FilterListingHas(filters, "overlay_opencl") && FilterListingHas(filters, "scale_opencl")
+}
+
+func rkmppSourceKinds() []SourceKind { return []SourceKind{SourcePQ, SourceHLG} }
+
+func hardwareSmokeKinds(backend, filter string) []SourceKind {
+	if backend == BackendRKMPP {
+		return rkmppSourceKinds()
+	}
+	return smokeKindsForFilter(filter)
 }
 
 // smokeKindsForFilter lists the source kinds worth smoke testing on an

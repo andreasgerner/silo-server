@@ -20,6 +20,36 @@ func SourceParameters(kind SourceKind) string {
 	return "setparams=" + rangeParameter + "color_primaries=" + SourcePrimaries(kind) + ":color_trc=" + SourceTransfer(kind) + ":colorspace=" + SourceMatrix(kind)
 }
 
+// RKMPPSourceKindSupported restricts the experimental Mali route to the
+// limited-range BT.2020 PQ/HLG signals exercised on Rockchip hardware.
+func RKMPPSourceKindSupported(kind SourceKind) bool {
+	return kind == SourcePQ || kind == SourceHLG
+}
+
+// RKMPPToneMapDeviceArgs derives Mali OpenCL from the MPP DRM device. Merely
+// listing either backend does not establish that this interop chain works.
+func RKMPPToneMapDeviceArgs() []string {
+	return []string{"-init_hw_device", "rkmpp=rk", "-init_hw_device", "opencl=ocl@rk", "-filter_hw_device", "ocl"}
+}
+
+// RKMPPScaleFilter uses concrete, even dimensions when scaling. RGA's tested
+// size contract does not rely on software scale's negative-size expressions.
+func RKMPPScaleFilter(width, height int, format string) string {
+	size := "w=iw:h=ih"
+	if width > 0 && height > 0 {
+		size = "w=" + strconv.Itoa(width) + ":h=" + strconv.Itoa(height)
+	}
+	return "scale_rkrga=" + size + ":format=" + format
+}
+
+// RKMPPToneMapFilter keeps 10-bit DRM frames through RGA and Mali and returns
+// 8-bit DRM frames to MPP. CPU upload, RPU and full-range variants are unverified.
+func RKMPPToneMapFilter(kind SourceKind, width, height int) string {
+	return SourceParameters(kind) + "," + RKMPPScaleFilter(width, height, "p010") +
+		",hwmap=derive_device=opencl:mode=read," + siloTonemapStage(HardwareFilterSiloOpenCL, "nv12", kind, 0) +
+		":quality=high,hwmap=derive_device=rkmpp:mode=write:reverse=1," + HDRMetadataRemovalFilter()
+}
+
 // SoftwareConversionFilter builds the software HDR-to-SDR conversion graph for
 // a source kind using the selected filter, without removing HDR frame side
 // data. Still-image outputs (MJPEG) never carry HDR side data and may run on

@@ -90,32 +90,38 @@ in `internal/playback/plan_refusal_v3.go`, not from reason strings:
 and the `SettingsDependentRefusal` field. A new refusal, or a change to which
 reason a cause reports, must keep those answers right.
 
-## Experimental Rockchip encoding
+## Experimental Rockchip execution
 
 The fork's `rkmpp` backend is an explicit local-server experiment related to
 [upstream idea #4028](https://github.com/Silo-Server/silo-server/discussions/4028).
-It does not change the `auto` backend order. The first stage feeds software-decoded
-frames to `h264_rkmpp` or `hevc_rkmpp`; scaling and subtitle rendering remain CPU
-operations. A configured render-device path is not an MPP device selector: the
-encoder opens the Rockchip MPP service itself.
+It does not change the `auto` backend order. Verified progressive 4:2:0 AVC 8-bit
+and HEVC Main/Main10 sources decode to DRM PRIME frames, scale/convert through
+`scale_rkrga`, and encode with `h264_rkmpp` or `hevc_rkmpp`. Unknown profiles,
+interlaced sources and subtitle burn-in use CPU decoding and filtering with MPP
+encoding. SDR does not require Mali OpenCL. A configured render-device path is
+not an MPP selector: MPP opens its service device itself.
 
-Backend availability must be verified for the requested output codec, not inferred
-from the architecture, a DRM node, or a codec listed by FFmpeg. RKMPP-only FFmpeg
-builds are not supported by this prototype: retain libx264 and libx265 for planner
-admission and software fallback. Keep CPU fallback
-and startup recovery available when the encoder or device fails. The stock Silo
-FFmpeg build has no RKMPP encoders, so this experiment requires a separate capable
-FFmpeg toolchain with its matching libraries. Replacing the executable alone does
-not provide hardware HDR tone mapping or Silo's custom filters.
+The shared streaming and prepared-file builders use the same backend switches.
+Target encoders must pass real smoke encodes. A failed SDR MPP/RGA generation
+can retry with CPU decoding and MPP encoding, then full software; an MPP failure
+with CPU frames goes directly to software. Retain libx264 and libx265 for planner
+admission and recovery. MPP uses capped VBR rather than preset/CRF controls; an
+uncapped target reuses the conservative resolution-based bitrate defaults.
 
-Hardware decoding, RGA filters, remote-node override settings, the admin backend
-picker, and RKNN/NPU inference are outside this first stage. Software HDR tone
-mapping retains CPU encoding and still requires Silo's tone-map filters. RKMPP
-uses VBR bitrate targets rather than the existing transcode preset/CRF controls;
-its uncapped target reuses the conservative resolution-based defaults. No MPP
-service-device balancing or allocation identity is implemented. This is a
-single-server experiment: cluster workers still inherit the global setting unless
-overridden, so a cluster must not enable it without testing every worker's probe
-and fallback. No production deployment or end-to-end patched-server playback has
-been validated. H.264 and HEVC synthetic encoder checks on one RK3588-family
-device are not evidence for other models or sustained transcoding performance.
+Hardware HDR requires a separate capable Silo FFmpeg build, RGA and Mali OpenCL.
+The capability registry advertises only independently successful limited-range
+BT.2020 PQ and HLG conversions: HEVC Main10 decode, RGA P010, OpenCL read mapping,
+`silo_tonemap_opencl` at high quality, reverse write mapping to MPP, and H.264
+encode. Listings alone grant no capability. Dolby Vision reshaping, full-range
+PQ, BT.709 HLG, CPU uploads and HDR subtitle burn-in are unverified and are not
+admitted on this route. Unsupported hardware HDR recipes fail explicitly so the
+owner can replan a complete software recipe when policy permits. A running
+hardware HDR failure never drops conversion while still tagging output as SDR.
+Software HDR retains CPU encoding.
+
+The admin backend picker, remote-node override schema and RKNN/NPU inference
+remain outside this experiment. There is no MPP device balancing or allocation
+identity. Cluster workers still inherit the global setting unless overridden;
+test each worker's probes and fallback before enabling it. Physical FFmpeg checks
+on one RK3588-family device do not establish support on other models, absolute
+color accuracy, sustained performance or end-to-end server deployment readiness.

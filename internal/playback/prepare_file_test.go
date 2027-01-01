@@ -24,12 +24,15 @@ func (s *prepareGPUCountSink) PrepareProgress(PrepareProgress) {
 func TestPrepareFileRetriesRejectedDecodeOnCPU(t *testing.T) {
 	for _, tt := range []struct {
 		name         string
+		backend      string
 		mixedWrites  bool
 		wantErr      bool
 		wantSoftware bool
 	}{
-		{name: "mixed attempt dies while starting", wantSoftware: true},
-		{name: "mixed attempt fails after writing output", mixedWrites: true, wantErr: true},
+		{name: "mixed attempt dies while starting", backend: transcodeHWNVENC, wantSoftware: true},
+		{name: "mixed attempt fails after writing output", backend: transcodeHWNVENC, mixedWrites: true, wantErr: true},
+		{name: "MPP mixed attempt dies while starting", backend: transcodeHWRKMPP, wantSoftware: true},
+		{name: "MPP mixed attempt fails after writing output", backend: transcodeHWRKMPP, mixedWrites: true, wantErr: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			resetDeviceLoad(t)
@@ -44,8 +47,9 @@ func TestPrepareFileRetriesRejectedDecodeOnCPU(t *testing.T) {
 				"for last; do :; done\n" +
 				"printf '%s\\n' \"$*\" >> " + logPath + "\n" +
 				"case \"$*\" in\n" +
-				"  *'-hwaccel cuda'*) echo '[hevc @ 0x1] Hardware is lacking required capabilities' >&2; exit 1 ;;\n" +
-				"  *h264_nvenc*) " + mixed + " ;;\n" +
+				"  *'-f lavfi'*) exit 0 ;;\n" +
+				"  *'-hwaccel cuda'*|*'-hwaccel rkmpp'*) echo '[hevc @ 0x1] Hardware is lacking required capabilities' >&2; exit 1 ;;\n" +
+				"  *h264_nvenc*|*h264_rkmpp*) " + mixed + " ;;\n" +
 				"  *) printf 'progress=continue\\n'; printf x > \"$last\"; exit 0 ;;\n" +
 				"esac\n"
 			if err := os.WriteFile(script, []byte(fake), 0o755); err != nil {
@@ -58,12 +62,13 @@ func TestPrepareFileRetriesRejectedDecodeOnCPU(t *testing.T) {
 				FFmpegPath:          script,
 				PrepareProgressSink: sink,
 				SourceVideoCodec:    "hevc",
-				TargetCodecVideo:    "h264",
-				TargetCodecAudio:    "aac",
-				TargetResolution:    "720p",
-				TargetBitrateKbps:   2000,
-				HWAccel:             transcodeHWNVENC,
-				AudioTrackIndex:     -1,
+				SourceVideoProfile:  "Main", SourceVideoBitDepth: 8, SourceVideoProgressive: true, SourceVideoWidth: 1920, SourceVideoHeight: 1080,
+				TargetCodecVideo:  "h264",
+				TargetCodecAudio:  "aac",
+				TargetResolution:  "720p",
+				TargetBitrateKbps: 2000,
+				HWAccel:           tt.backend,
+				AudioTrackIndex:   -1,
 			}, filepath.Join(dir, "artifact.mp4"))
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("PrepareFile() error = %v, want error %v", err, tt.wantErr)
@@ -72,13 +77,18 @@ func TestPrepareFileRetriesRejectedDecodeOnCPU(t *testing.T) {
 			if readErr != nil {
 				t.Fatalf("read invocation log: %v", readErr)
 			}
-			attempts := strings.Split(strings.TrimSpace(string(log)), "\n")
+			var attempts []string
+			for _, command := range strings.Split(strings.TrimSpace(string(log)), "\n") {
+				if !strings.Contains(command, "-f lavfi") {
+					attempts = append(attempts, command)
+				}
+			}
 			wantAttempts := 2
 			if tt.wantSoftware {
 				wantAttempts = 3
 			}
-			if len(attempts) != wantAttempts || !strings.Contains(attempts[1], "h264_nvenc") || strings.Contains(attempts[1], "-hwaccel cuda") {
-				t.Fatalf("attempts = %q, want CUDA decode, then CPU decode with NVENC", attempts)
+			if len(attempts) != wantAttempts || !strings.Contains(attempts[1], "h264_"+tt.backend) || strings.Contains(attempts[1], "-hwaccel") {
+				t.Fatalf("attempts = %q, want hardware decode, then CPU decode with %s", attempts, tt.backend)
 			}
 			if tt.wantSoftware && !strings.Contains(attempts[2], "libx264") {
 				t.Fatalf("third attempt = %q, want libx264", attempts[2])

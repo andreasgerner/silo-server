@@ -57,6 +57,9 @@ func hardwareSmoke(fixturePath, backend, filter, hardwareDevice string, kind Sou
 	}
 	base := []string{ffmpegHideBannerArg, ffmpegLogLevelArg, ffmpegErrorLogLevel}
 	switch backend {
+	case BackendRKMPP:
+		base = append(base, RKMPPToneMapDeviceArgs()...)
+		base = append(base, "-hwaccel", BackendRKMPP, "-hwaccel_output_format", "drm_prime", "-noautorotate")
 	case BackendQSV:
 		base = append(base, QSVInitDeviceArgs(device)...)
 		base = append(base,
@@ -88,6 +91,9 @@ func hardwareSmoke(fixturePath, backend, filter, hardwareDevice string, kind Sou
 // hardwareSmokeFilter builds the backend-specific graph used to validate both
 // HDR and already-SDR Dolby Vision base layers.
 func hardwareSmokeFilter(backend, filter string, kind SourceKind, sourceVideoBitDepth int) string {
+	if backend == BackendRKMPP {
+		return RKMPPToneMapFilter(kind, 0, 0)
+	}
 	if backend == BackendVideoToolbox {
 		if VideoToolboxOutputsHardwareNV12(filter) {
 			return SourceParameters(kind) + "," + VideoToolboxToneMapFilter(filter, kind, 0) + "," + HDRMetadataRemovalFilter()
@@ -140,6 +146,8 @@ func writeDecodeProbeFixture() (string, func(), error) {
 // hardwareEncoder returns the H.264 encoder paired with a probed backend.
 func hardwareEncoder(backend string) string {
 	switch backend {
+	case BackendRKMPP:
+		return "h264_rkmpp"
 	case BackendQSV:
 		return "h264_qsv"
 	case BackendVAAPI:

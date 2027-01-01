@@ -36,6 +36,48 @@ func listingRunner(calls *int, filters, encoders string, smoke func(args string)
 	}
 }
 
+// MPP listings say nothing about Mali interop. Only successful full decode,
+// RGA, OpenCL, reverse-map and encode smokes may advertise PQ/HLG.
+func TestProbeRKMPPRequiresMaliSmoke(t *testing.T) {
+	const filters = " .. silo_tonemap V->V\n .. sidedata V->V\n .. silo_tonemap_opencl V->V\n .. scale_rkrga V->V\n .. hwmap V->V\n"
+	for _, tc := range []struct {
+		name, fail string
+		pq, hlg    bool
+	}{
+		{"working", "", true, true}, {"missing Mali", "opencl=ocl@rk", false, false}, {"HLG rejected", "arib-std-b67", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			smokes := 0
+			runner := listingRunner(nil, filters, "libx264 h264_rkmpp", func(args string) ([]byte, error) {
+				if strings.Contains(args, "h264_rkmpp") {
+					smokes++
+					for _, token := range []string{"-init_hw_device rkmpp=rk", "-init_hw_device opencl=ocl@rk", "-filter_hw_device ocl", "-hwaccel rkmpp", "-hwaccel_output_format drm_prime", "scale_rkrga=", ":format=p010", "hwmap=derive_device=opencl:mode=read", "quality=high", "hwmap=derive_device=rkmpp:mode=write:reverse=1"} {
+						if !strings.Contains(args, token) {
+							t.Fatalf("smoke omits %q: %s", token, args)
+						}
+					}
+					if tc.fail != "" && strings.Contains(args, tc.fail) {
+						return nil, errors.New("hardware failed")
+					}
+				}
+				return nil, nil
+			})
+			got := ProbeWithRunner(t.Context(), "/ffmpeg", "rkmpp", "/dev/dri/renderD128", runner)
+			if smokes != 2 || got.Supports(ModeHardware, SourcePQ) != tc.pq || got.Supports(ModeHardware, SourceHLG) != tc.hlg {
+				t.Fatalf("%d smokes, inventory %v", smokes, got)
+			}
+			for _, kind := range []SourceKind{SourcePQFullRange, SourceDolbyVision, SourceHLGBT709, SourceSDRBT709, SourceSDRBT2020} {
+				if got.Supports(ModeHardware, kind) {
+					t.Fatalf("advertised unverified %s", kind)
+				}
+			}
+			if !got.Supports(ModeSoftware, SourcePQ) {
+				t.Fatal("lost CPU fallback")
+			}
+		})
+	}
+}
+
 // TestProbeSmokesOptionalKindsOnlyOnCapableExecutors verifies the Dolby Vision
 // kind is tried and advertised only where the filter can apply an RPU, and the
 // full-range PQ kind only on the software executor, whose filters read each

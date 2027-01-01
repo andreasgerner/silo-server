@@ -31,7 +31,7 @@ func TestRKMPPSoftwarePipelineArgs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := TranscodeOpts{
 				InputPath: "/media/source.mkv", OutputDir: t.TempDir(), HWAccel: "rkmpp", HWDevice: "/dev/dri/renderD128",
-				SourceVideoCodec: "hevc", TargetCodecVideo: tc.codec, TargetCodecAudio: "aac", TargetResolution: "720p", TargetBitrateKbps: tc.bitrate,
+				SourceVideoCodec: "hevc", SoftwareVideoDecode: true, TargetCodecVideo: tc.codec, TargetCodecAudio: "aac", TargetResolution: "720p", TargetBitrateKbps: tc.bitrate,
 			}
 			if tc.subtitle != "" {
 				opts.SubtitleBurnIn, opts.SubtitleTrackIndex, opts.SubtitleCodec = true, 0, tc.subtitle
@@ -68,6 +68,53 @@ func TestRKMPPSoftwarePipelineArgs(t *testing.T) {
 	}
 }
 
+// Hardware frames must stay on MPP/RGA on both delivery surfaces; unsupported
+// sources and subtitles must never feed DRM frames to software filters.
+func TestRKMPPDecodeAndFilterArgs(t *testing.T) {
+	for _, tc := range []struct {
+		name, codec, profile, subtitle string
+		depth                          int
+		progressive, cpu               bool
+	}{
+		{"AVC", "h264", "High", "", 8, true, false},
+		{"HEVC Main10", "hevc", "Main 10", "", 10, true, false},
+		{"AVC High10", "h264", "High 10", "", 10, true, true},
+		{"HEVC 422", "hevc", "Rext", "", 10, true, true},
+		{"unknown", "", "", "", 0, true, true},
+		{"VP9 unverified", "vp9", "", "", 8, true, true},
+		{"interlaced", "h264", "High", "", 8, false, true},
+		{"text", "h264", "High", "subrip", 8, true, true},
+		{"bitmap", "hevc", "Main", "dvd_subtitle", 8, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := TranscodeOpts{InputPath: "/media/source.mkv", OutputDir: t.TempDir(), HWAccel: "rkmpp", HWDevice: "/dev/dri/renderD128",
+				SourceVideoCodec: tc.codec, SourceVideoProfile: tc.profile, SourceVideoBitDepth: tc.depth, SourceVideoProgressive: tc.progressive,
+				SourceVideoWidth: 1920, SourceVideoHeight: 1080, TargetResolution: "720p", TargetCodecVideo: "h264"}
+			if tc.subtitle != "" {
+				opts.SubtitleBurnIn, opts.SubtitleTrackIndex, opts.SubtitleCodec = true, 0, tc.subtitle
+			}
+			hdr := opts
+			hdr.ToneMapPolicy, hdr.ToneMapMode, hdr.ToneMapSourceKind, hdr.ToneMapFilter = tonemap.PolicyHardwareThenSoftware, tonemap.ModeHardware, tonemap.SourcePQ, tonemap.HardwareFilterSiloOpenCL
+			hdr.ToneMapRecipeVersion, hdr.ToneMapSourceRevision = TransformationHDRToSDRToneMapRecipeVersionV3, tonemap.SourceRevision{MediaFileID: 1, FileSize: 1}
+			if err := validateToneMapOpts(normalizeTranscodeOpts(hdr)); (err != nil) != tc.cpu {
+				t.Fatalf("hardware HDR admission error = %v, want CPU route refusal %t", err, tc.cpu)
+			}
+			for name, args := range map[string][]string{"stream": buildFFmpegArgs(opts), "prepared": buildPrepareFileArgs(opts, "/tmp/output.mp4")} {
+				joined := strings.Join(args, " ")
+				if strings.Contains(joined, "-hwaccel rkmpp") == tc.cpu || strings.Contains(joined, "scale_rkrga=") == tc.cpu {
+					t.Fatalf("%s wrong decode/filter route: %s", name, joined)
+				}
+				if !tc.cpu && (!strings.Contains(joined, "-hwaccel_output_format drm_prime") || !strings.Contains(joined, "scale_rkrga=w=1280:h=720:format=nv12") || strings.Contains(joined, "-pix_fmt yuv420p")) {
+					t.Fatalf("%s lost hardware frames or size: %s", name, joined)
+				}
+				if strings.Contains(joined, "/dev/dri/") || !strings.Contains(joined, "-c:v h264_rkmpp") {
+					t.Fatalf("%s wrong MPP encoder/device: %s", name, joined)
+				}
+			}
+		})
+	}
+}
+
 // TestToneMapFFmpegGraphsCoverSupportedExecutors verifies each executor emits its required graph.
 func TestToneMapFFmpegGraphsCoverSupportedExecutors(t *testing.T) {
 	tests := []struct {
@@ -80,6 +127,8 @@ func TestToneMapFFmpegGraphsCoverSupportedExecutors(t *testing.T) {
 	}{
 		{name: "software PQ", mode: tonemap.ModeSoftware, hwAccel: "none", filter: "tonemapx", sourceKind: tonemap.SourcePQ, want: []string{"tonemapx=tonemap=bt2390", "color_trc=smpte2084", "libx264"}},
 		{name: "software HLG fallback", mode: tonemap.ModeSoftware, hwAccel: "none", filter: "tonemap", sourceKind: tonemap.SourceHLG, want: []string{"tonemap=hable", "color_trc=arib-std-b67", "libx264"}},
+		{name: "RKMPP PQ", mode: tonemap.ModeHardware, hwAccel: "rkmpp", filter: "silo_tonemap_opencl", sourceKind: tonemap.SourcePQ, want: []string{"-init_hw_device rkmpp=rk", "-init_hw_device opencl=ocl@rk", "-filter_hw_device ocl", "-hwaccel rkmpp", "-hwaccel_output_format drm_prime", "scale_rkrga=", ":format=p010", "hwmap=derive_device=opencl:mode=read", "silo_tonemap_opencl=tonemap=bt2390", ":quality=high", "hwmap=derive_device=rkmpp:mode=write:reverse=1", "h264_rkmpp"}},
+		{name: "RKMPP HLG", mode: tonemap.ModeHardware, hwAccel: "rkmpp", filter: "silo_tonemap_opencl", sourceKind: tonemap.SourceHLG, want: []string{"color_trc=arib-std-b67", "hwmap=derive_device=rkmpp:mode=write:reverse=1", "h264_rkmpp"}},
 		{name: "QSV", mode: tonemap.ModeHardware, hwAccel: "qsv", filter: "tonemap_opencl", sourceKind: tonemap.SourcePQ, want: []string{"-init_hw_device opencl=ocl@va", "tonemap_opencl", "hwmap=derive_device=qsv:mode=read+write", "h264_qsv"}},
 		{name: "VAAPI", mode: tonemap.ModeHardware, hwAccel: "vaapi", filter: "tonemap_vaapi", sourceKind: tonemap.SourceHLG, want: []string{"tonemap_vaapi", "scale_vaapi", "h264_vaapi"}},
 		{name: "NVENC", mode: tonemap.ModeHardware, hwAccel: "nvenc", filter: "tonemap_cuda", sourceKind: tonemap.SourcePQ, want: []string{"color_trc=smpte2084", "tonemap_cuda", "scale_cuda", "h264_nvenc"}},
@@ -91,6 +140,7 @@ func TestToneMapFFmpegGraphsCoverSupportedExecutors(t *testing.T) {
 				InputPath: "/media/hdr.mkv", OutputDir: t.TempDir(), TargetCodecVideo: "h264", TargetCodecAudio: "aac",
 				FFmpegPath:       videoToolboxTestFFmpegFor(t, tt.hwAccel),
 				SourceVideoCodec: "hevc", SourceVideoProfile: "Main 10", SourceVideoBitDepth: 10,
+				SourceVideoProgressive: true, SourceVideoWidth: 3840, SourceVideoHeight: 2160,
 				TargetResolution: "1080p", HWAccel: tt.hwAccel, ToneMapPolicy: tonemap.PolicyHardwareThenSoftware,
 				ToneMapMode: tt.mode, ToneMapSourceKind: tt.sourceKind, ToneMapFilter: tt.filter,
 				ToneMapRecipeVersion: TransformationHDRToSDRToneMapRecipeVersionV3,

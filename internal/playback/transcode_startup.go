@@ -482,9 +482,23 @@ func gpuSubtitleScaleFailure(opts TranscodeOpts, stderr string) bool {
 	return stderrMentionsFilter(stderr, filter) || strings.Contains(stderr, filter+":")
 }
 
+// Restrict backend-specific retries to actual MPP/RGA errors, not source,
+// filesystem or generic graph failures. Hardware HDR keeps its frozen route.
+func rkmppExecutionFailure(opts TranscodeOpts, stderr string) bool {
+	if opts.HWAccel != transcodeHWRKMPP || opts.ToneMapMode != "" {
+		return false
+	}
+	return stderrMentionsFilter(stderr, "scale_rkrga") || stderrMentionsFilter(stderr, "vpp_rkrga") ||
+		stderrMentionsFilter(stderr, "h264_rkmpp") || stderrMentionsFilter(stderr, "hevc_rkmpp") ||
+		strings.Contains(stderr, "Failed setup for format drm_prime")
+}
+
 // classifyGenerationFailure keeps the original diagnostics and identifies
 // which part of the GPU subtitle graph can be retried independently.
 func classifyGenerationFailure(err error, opts TranscodeOpts, stderr string) error {
+	if err != nil && rkmppExecutionFailure(opts, stderr) {
+		return &hardwareDecodeUnsupportedError{err: err}
+	}
 	err = classifyFFmpegFailure(err, stderr)
 	if err == nil {
 		return nil
@@ -554,6 +568,19 @@ func NewSoftwareDecodeRetryPipeline(failed TranscodeOpts, cause error) *AutoTran
 		}
 		pipeline.cacheKey = autoTranscodePipelineCacheKey(retry)
 		return pipeline
+	}
+	if failed.HWAccel == transcodeHWRKMPP && failed.ToneMapMode == "" && !skipsVideoHardware(failed) && IsHardwareDecodeUnsupported(cause) {
+		// A full-hardware failure tries CPU decode with MPP, then software.
+		// A failed MPP encode of software frames goes straight to software.
+		retry = resolveRKMPPDecode(retry)
+		if retry.SoftwareVideoDecode {
+			retry.HWAccel = HWAccelNone
+			pipeline := newResolvedAutoTranscodePipeline(retry, newAutoTranscodePipelineCache())
+			pipeline.stages = []autoTranscodeStage{autoTranscodeSoftware}
+			return pipeline
+		}
+		retry.SoftwareVideoDecode = true
+		return newResolvedAutoTranscodePipeline(retry, newAutoTranscodePipelineCache())
 	}
 	if !IsHardwareDecodeUnsupported(cause) || !HardwareDecodeRetryEligible(failed) {
 		return &AutoTranscodePipeline{base: failed}

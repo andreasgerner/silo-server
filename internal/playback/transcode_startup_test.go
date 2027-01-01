@@ -183,6 +183,44 @@ func TestStartReadyTranscodeStopsWaitingWhenRequestEnds(t *testing.T) {
 	}
 }
 
+func TestRKMPPStartupFailureStages(t *testing.T) {
+	for _, tc := range []struct {
+		name, stderr string
+		cpu          bool
+		stages       int
+	}{
+		{"decoder", "[hevc] Failed setup for format drm_prime: hwaccel initialisation returned error.", false, 2},
+		{"RGA", "[Parsed_scale_rkrga_0] Failed to process frame", false, 2},
+		{"MPP encoder", "[h264_rkmpp @ 0x1] Could not open encoder", true, 1},
+		{"unrelated", "No space left on device", false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := TranscodeOpts{HWAccel: "rkmpp", SourceVideoCodec: "hevc", SourceVideoProfile: "Main", SourceVideoBitDepth: 8, SourceVideoProgressive: true, SourceVideoWidth: 1920, SourceVideoHeight: 1080, TargetCodecVideo: "h264", SoftwareVideoDecode: tc.cpu}
+			cause := classifyGenerationFailure(errors.New("exit"), opts, tc.stderr)
+			p := NewSoftwareDecodeRetryPipeline(opts, cause)
+			stages := 0
+			for p.Enabled() {
+				current := p.Current()
+				if !current.SoftwareVideoDecode || tc.cpu && current.HWAccel != HWAccelNone {
+					t.Fatalf("unsafe retry: %+v", current)
+				}
+				stages++
+				if !p.AdvanceAfterFailure("") {
+					break
+				}
+			}
+			if stages != tc.stages {
+				t.Fatalf("got %d stages, want %d", stages, tc.stages)
+			}
+			// Frozen hardware HDR cannot take the acceleration-only retry.
+			opts.ToneMapMode = tonemap.ModeHardware
+			if NewSoftwareDecodeRetryPipeline(opts, cause).Enabled() {
+				t.Fatal("changed frozen HDR executor")
+			}
+		})
+	}
+}
+
 // An explicit NVENC start on a card whose NVDEC cannot decode the source
 // (HEVC on a Maxwell GTX 970) failed the same way on its retry, because the
 // retry changed only the render device. A decoder rejection now walks CPU

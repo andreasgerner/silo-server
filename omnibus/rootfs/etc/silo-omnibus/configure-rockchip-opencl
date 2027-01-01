@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Configure an explicitly supplied Mali OpenCL runtime; never download or
+# replace a vendor library at startup. Device/driver compatibility is probed
+# later by Silo. No system-wide or host trust/permission change is made.
+set -euo pipefail
+library="${SILO_ROCKCHIP_OPENCL_LIBRARY:-}"
+[[ -n "$library" ]] || exit 0
+case "${1:-}" in
+    "") ;;
+    *) echo "Usage: $0" >&2; exit 2 ;;
+esac
+if [[ "$library" != /* || "$library" == *$'\n'* || "$library" == *$'\r'* || ! -f "$library" || ! -r "$library" ]]; then
+    echo "SILO_ROCKCHIP_OPENCL_LIBRARY must name a readable absolute library path" >&2
+    exit 1
+fi
+case "$(uname -m)" in
+    aarch64|arm64) ;;
+    *) echo "An explicit Mali runtime is supported only on ARM64" >&2; exit 1 ;;
+esac
+icd_dir="${SILO_ROCKCHIP_OPENCL_ICD_DIR:-/run/silo-rockchip-opencl}"
+if [[ "$icd_dir" != /* || "$icd_dir" == / || "$icd_dir" == *$'\n'* || "$icd_dir" == *$'\r'* ]]; then
+    echo "SILO_ROCKCHIP_OPENCL_ICD_DIR must be an absolute non-root directory" >&2
+    exit 1
+fi
+mkdir -p "$icd_dir"
+printf '%s\n' "$library" > "$icd_dir/mali.icd"
+chmod 755 "$icd_dir"
+chmod 644 "$icd_dir/mali.icd"
+echo "Configured explicitly supplied Rockchip OpenCL runtime" >&2

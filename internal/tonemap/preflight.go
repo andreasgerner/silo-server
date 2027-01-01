@@ -684,6 +684,9 @@ func sourceConversionPreflightArgs(request SourcePreflightRequest, position floa
 	device := firstDevice(request.HardwareDevice)
 	if request.Mode == ModeHardware {
 		switch request.Backend {
+		case BackendRKMPP:
+			args = append(args, RKMPPToneMapDeviceArgs()...)
+			args = append(args, "-hwaccel", BackendRKMPP, "-hwaccel_output_format", "drm_prime", "-noautorotate")
 		case BackendQSV:
 			if device == "" {
 				device = defaultDRIRenderDevice
@@ -740,6 +743,9 @@ func sourceConversionPreflightArgs(request SourcePreflightRequest, position floa
 func sourceConversionPreflightFilter(request SourcePreflightRequest) string {
 	if request.Mode == ModeSoftware {
 		return SoftwareFilter(request.Kind, request.Filter)
+	}
+	if request.Backend == BackendRKMPP {
+		return RKMPPToneMapFilter(request.Kind, 0, 0)
 	}
 	if request.Backend == BackendVideoToolbox {
 		if VideoToolboxOutputsHardwareNV12(request.Filter) {
