@@ -103,7 +103,7 @@ import {
   nodeUsesCUDADevices,
   parseHWDeviceOverride,
   restoreEnvManagedFields,
-  nodeUsesVideoToolbox,
+  nodeUsesNoHWDevice,
 } from "./adminNodesPresentation";
 import { NodeRoutingSettings } from "@/pages/admin-settings/NodeRoutingSettings";
 import { AddMacNode, type AddMacStage } from "@/components/admin/nodes/AddMacNode";
@@ -1161,9 +1161,9 @@ function NodeForm({
   const { data: serverSettings } = useAdminServerSettings();
   const clusterHWAccel = serverSettings?.["playback.hw_accel"];
   const usesCUDADevices = nodeUsesCUDADevices(node, hwAccelOverride, clusterHWAccel);
-  // VideoToolbox takes no device, so its control is hidden. The value stays in
-  // state and is saved as it was: hiding it clears nothing.
-  const showDeviceOverride = !nodeUsesVideoToolbox(node, hwAccelOverride, clusterHWAccel);
+  // VideoToolbox and MPP take no device, so their control is hidden. The value
+  // stays in state and is saved as it was: hiding it clears nothing.
+  const showDeviceOverride = !nodeUsesNoHWDevice(node, hwAccelOverride, clusterHWAccel);
   // A device override written for one syntax means nothing in the other: a
   // render path is not a CUDA identity and neither is settable as the other, so
   // moving the selection between them drops the stored value rather than

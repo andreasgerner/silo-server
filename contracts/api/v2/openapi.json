@@ -350551,6 +350551,7 @@
               "vaapi",
               "nvenc",
               "videotoolbox",
+              "rkmpp",
               "none"
             ],
             "type": "string"

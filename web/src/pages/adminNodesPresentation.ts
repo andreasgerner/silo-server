@@ -707,6 +707,7 @@ const QSV_LABEL = "Intel Quick Sync (QSV)";
 const VAAPI_LABEL = "VA-API";
 const NVENC_LABEL = "NVIDIA NVENC";
 const VIDEOTOOLBOX_LABEL = "VideoToolbox";
+const RKMPP_LABEL = "Rockchip MPP";
 
 /**
  * The acceleration choices a node may be pinned to, inherit first. The backend
@@ -722,6 +723,7 @@ export function hwAccelOverrideOptions(): { value: string; label: string }[] {
     { value: "vaapi", label: VAAPI_LABEL },
     { value: "nvenc", label: NVENC_LABEL },
     { value: "videotoolbox", label: VIDEOTOOLBOX_LABEL },
+    { value: "rkmpp", label: RKMPP_LABEL },
     { value: "none", label: t("web.admin.nodes.hwAccel.software") },
   ];
 }
@@ -794,6 +796,16 @@ export function nodeUsesVideoToolbox(
   clusterHWAccel?: string | null,
 ): boolean {
   return nodeBackend(node, override, clusterHWAccel) === "videotoolbox";
+}
+
+/** Whether the backend takes no configurable hardware device. */
+export function nodeUsesNoHWDevice(
+  node: StreamNode | null | undefined,
+  override: string | null | undefined,
+  clusterHWAccel?: string | null,
+): boolean {
+  const backend = nodeBackend(node, override, clusterHWAccel);
+  return backend === "videotoolbox" || backend === "rkmpp";
 }
 
 /**

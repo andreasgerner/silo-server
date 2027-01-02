@@ -42,6 +42,7 @@ import {
   imageExecutionOptions,
   describeDetection,
   hardwareVerified,
+  hasHardwareToneMapCapability,
   hasUsableTranscodeNode,
   hasUsableTrickplayNode,
   nodeInventoriesDiverge,
@@ -91,18 +92,18 @@ export default function PlaybackSettings() {
     ...savedDevices,
     ...deviceRows.map((row) => row.path).filter((path) => !savedDevices.includes(path)),
   ];
-  // Balancing is QSV/VAAPI-only: NVENC addresses GPUs by CUDA index/UUID, so
-  // the multi-select picker is hidden for it (the server uses the first
-  // configured entry).
+  // NVENC addresses GPUs by CUDA index/UUID; MPP uses Rockchip service
+  // devices. Neither backend takes the DRM render-device list.
   const isNvenc =
     hwAccel === "nvenc" || (hwAccel === "auto" && hwDetection.data?.resolved === "nvenc");
+  const isRkmpp =
+    hwAccel === "rkmpp" || (hwAccel === "auto" && hwDetection.data?.resolved === "rkmpp");
   const inventoriesDiverge = nodeInventoriesDiverge(hwDetection.data);
   // A device choice staged before switching acceleration keeps the picker in
   // view, so Save never writes a value the admin can't see. Under a mode the
   // picker doesn't apply to, it only takes the list back toward the saved one:
-  // any device can be switched off, and only saved devices on. NVENC reads the
-  // setting as a CUDA device, so render paths can't be added there.
-  const devicePickerApplies = hwAccel !== "none" && !isNvenc;
+  // any device can be switched off, and only saved devices on.
+  const devicePickerApplies = hwAccel !== "none" && !isNvenc && !isRkmpp;
   const hwDeviceDirty = form.isDirty("playback.hw_device");
   const showDevicePicker = deviceRows.length > 0 && (devicePickerApplies || hwDeviceDirty);
   const deviceChanged = (path: string) =>
@@ -174,6 +175,24 @@ export default function PlaybackSettings() {
 
   const detection = hwAccel === "none" ? undefined : hwDetection.data;
   const detectedLabel = describeDetection(detection);
+  // MPP encoding does not prove Mali OpenCL HDR-to-SDR works. Keep that
+  // optional runtime's validated status on the HDR field, not on acceleration.
+  const maliToneMapAvailable = hasHardwareToneMapCapability(detection, "rkmpp");
+  const maliToneMapStatus =
+    isRkmpp && detection?.resolved === "rkmpp" ? (
+      <SettingFieldStatus tone={maliToneMapAvailable ? "ok" : "warn"}>
+        {t(
+          maliToneMapAvailable
+            ? detection.source === "transcode_node"
+              ? "web.admin.settings.playback.hwAccel.detectedNode"
+              : "web.admin.settings.playback.hwAccel.detected"
+            : detection.source === "transcode_node"
+              ? "web.admin.settings.playback.hwAccel.notFoundNode"
+              : "web.admin.settings.playback.hwAccel.notFound",
+          { backend: "Mali OpenCL" },
+        )}
+      </SettingFieldStatus>
+    ) : undefined;
 
   // Everything the hardware-acceleration field has to say about itself, in its
   // own status slot. The NVENC note used to be a bare paragraph between rows,
@@ -328,6 +347,7 @@ export default function PlaybackSettings() {
             label={t("web.admin.settings.playback.transcoding.hardwareToneMap")}
             type="toggle"
             hint={t("web.admin.settings.playback.transcoding.hardwareToneMapHint")}
+            status={maliToneMapStatus}
             value={form.getValue("playback.transcode_hardware_tone_map_enabled")}
             onChange={(v) => form.setValue("playback.transcode_hardware_tone_map_enabled", v)}
             restartRequired={restartKeys.has("playback.transcode_hardware_tone_map_enabled")}

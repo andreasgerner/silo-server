@@ -241,6 +241,7 @@ export const HW_ACCEL_OPTIONS = [
   { value: "vaapi", label: "VA-API" },
   { value: "nvenc", label: "NVIDIA NVENC" },
   { value: "videotoolbox", label: "VideoToolbox (macOS)" },
+  { value: "rkmpp", label: "Rockchip MPP" },
   {
     value: "none",
     get label() {
@@ -391,7 +392,9 @@ export function describeDetection(detection: HWAccelInfo | undefined): string | 
   const node = detection.source === "transcode_node";
   const probe = resolvedProbe(detection);
   if (probe?.verified) {
-    const device = probe.device || detection.render_devices?.[0];
+    // MPP uses service devices, not the detected DRM render-device inventory.
+    const device =
+      probe.device || (detection.resolved === "rkmpp" ? undefined : detection.render_devices?.[0]);
     if (node) {
       return device
         ? t("web.admin.settings.playback.hwAccel.detectedOnDeviceNode", { backend, device })
@@ -429,6 +432,11 @@ export function describeDetection(detection: HWAccelInfo | undefined): string | 
  * mapper. The server only lists capabilities it has actually verified, so an
  * empty or missing list means hardware HDR-to-SDR is not available here.
  */
-export function hasHardwareToneMapCapability(detection: HWAccelInfo | undefined): boolean {
-  return (detection?.tone_map_capabilities ?? []).some((cap) => cap.mode === "hardware");
+export function hasHardwareToneMapCapability(
+  detection: HWAccelInfo | undefined,
+  backend?: string,
+): boolean {
+  return (detection?.tone_map_capabilities ?? []).some(
+    (cap) => cap.mode === "hardware" && (backend === undefined || cap.backend === backend),
+  );
 }

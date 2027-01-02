@@ -49,6 +49,8 @@ var (
 	defaultNVIDIAControlDevice = "/dev/nvidiactl"
 	defaultNVIDIADeviceGlob    = "/dev/nvidia[0-9]*"
 	defaultDXGDevice           = "/dev/dxg"
+	defaultMPPServiceDevice    = "/dev/mpp_service"
+	rockchipCompatiblePath     = "/sys/firmware/devicetree/base/compatible"
 	sysClassDRMDir             = "/sys/class/drm"
 	procBootIDPath             = "/proc/sys/kernel/random/boot_id"
 	currentGOOS                = runtime.GOOS
@@ -342,7 +344,7 @@ func PickRenderDevice(explicit string) string {
 
 // ResolveHWAccelWithFFmpeg resolves "auto" into a concrete acceleration method
 // by probing the system and the configured FFmpeg binary.
-// Preference order: nvenc > qsv > vaapi > none.
+// Preference order: nvenc > qsv > vaapi > rkmpp > none.
 // Non-"auto" values are returned unchanged.
 // hwDevice is the configured playback.hw_device value; probes run against it so
 // verification covers the device a transcode will actually open.
@@ -383,7 +385,7 @@ const hwAccelAuto = HWAccelAuto
 
 // hwAccelPreferenceOrder is the auto-resolution order; the first backend whose
 // probe passes wins.
-var hwAccelPreferenceOrder = []string{transcodeHWNVENC, transcodeHWQSV, transcodeHWVAAPI}
+var hwAccelPreferenceOrder = []string{transcodeHWNVENC, transcodeHWQSV, transcodeHWVAAPI, transcodeHWRKMPP}
 
 // hwAccelWalkSlack is the margin the walk deadline carries above the commands
 // it may actually run, covering process spawn and the bookkeeping between them.
@@ -573,8 +575,10 @@ func maxHWAccelWalkTimeout() time.Duration {
 		}
 	}
 	commands := perDevice * tonemap.MaxProbedDevices
-	if probe, ok := hwBackendProbeFor(transcodeHWNVENC); ok {
-		commands += probe.commandCount
+	for _, backend := range []string{transcodeHWNVENC, transcodeHWRKMPP} {
+		if probe, ok := hwBackendProbeFor(backend); ok {
+			commands += probe.commandCount
+		}
 	}
 	return time.Duration(commands)*hwProbeCommandTimeout + hwAccelWalkSlack
 }
@@ -634,9 +638,43 @@ type hwCandidates struct {
 	// GPU 0 cannot verify NVENC on behalf of a configured GPU 1 that is absent.
 	nvencDevice   string
 	nvidiaPresent bool
+	// MPP uses its service, not a DRM render node or configured GPU identity.
+	rkmppPresent bool
 	// intelPresent describes the inventory rather than the probe set, so a
 	// pinned non-Intel device does not hide an Intel GPU from operators.
 	intelPresent bool
+}
+
+// hasRockchipMPPHost gates auto detection on host identity plus an accessible
+// service. ARM64 alone (or a render node driven by Mali) does not imply an MPP
+// encoder. The smoke encode still has to pass; neither sysfs nor a device node
+// proves the runtime driver and FFmpeg work together.
+func hasRockchipMPPHost() bool {
+	if currentGOOS != linuxGOOS || !deviceOpenable(defaultMPPServiceDevice) {
+		return false
+	}
+	if data, err := os.ReadFile(rockchipCompatiblePath); err == nil {
+		for _, compatible := range strings.Split(string(data), "\x00") {
+			if strings.HasPrefix(compatible, "rockchip,") {
+				return true
+			}
+		}
+	}
+	// The display controller may have a card but no render node. Use its
+	// platform driver identity rather than a PCI vendor id, absent on SoCs.
+	paths, _ := filepath.Glob(filepath.Join(sysClassDRMDir, "*", "device", "uevent"))
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			if line == "DRIVER=rockchip" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // collectHWCandidates enumerates render devices once and classifies them by
@@ -650,7 +688,8 @@ func collectHWCandidates(configuredDevice string) hwCandidates {
 		renderDevices: listRenderDevices(defaultDRIDir),
 		// NVENC is never balanced across a list, so the first entry is the one
 		// execution uses and therefore the one worth probing.
-		nvencDevice: configured.First(),
+		nvencDevice:  configured.First(),
+		rkmppPresent: hasRockchipMPPHost(),
 	}
 	probeDevices := configured.List()
 	if len(probeDevices) == 0 {
@@ -711,6 +750,9 @@ func (c hwCandidates) presentFor(backend string) bool {
 	if backend == transcodeHWNVENC {
 		return c.nvidiaPresent
 	}
+	if backend == transcodeHWRKMPP {
+		return c.rkmppPresent
+	}
 	return len(c.devicesFor(backend)) > 0
 }
 
@@ -718,6 +760,9 @@ func (c hwCandidates) presentFor(backend string) bool {
 // against, in order. NVENC addresses its GPU through the CUDA runtime rather
 // than a render node, so it probes once with no device path.
 func (c hwCandidates) probeDevicesFor(backend string) []string {
+	if backend == transcodeHWRKMPP {
+		return []string{""}
+	}
 	if backend == transcodeHWNVENC {
 		// The configured CUDA identity when there is one, so the smoke encode
 		// opens the same GPU -hwaccel_device will name; empty otherwise, which

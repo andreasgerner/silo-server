@@ -94,14 +94,16 @@ reason a cause reports, must keep those answers right.
 
 The `rkmpp` backend provides opt-in local-server hardware acceleration related to
 [upstream idea #4028](https://github.com/Silo-Server/silo-server/discussions/4028).
-It does not change the `auto` backend order. Verified progressive 4:2:0 AVC 8-bit
-and HEVC Main/Main10 sources decode to DRM PRIME frames, scale/convert through
+Automatic detection preserves the existing backend precedence and considers
+RKMPP after NVENC, QSV and VAAPI. Verified progressive 4:2:0 AVC 8-bit and HEVC
+Main/Main10 sources decode to DRM PRIME frames, scale/convert through
 `scale_rkrga`, and encode with `h264_rkmpp` or `hevc_rkmpp`. Unknown profiles,
 interlaced sources and subtitle burn-in use CPU decoding and filtering with MPP
 encoding. Real launches sample the first decoded frame and stream display
 matrices: rotated or unverified samples use CPU decoding to preserve autorotation.
-Later dynamic orientation changes are not covered by that first-frame check. SDR does not require Mali OpenCL. A configured render-device path is
-not an MPP selector: MPP opens its service device itself.
+Later dynamic orientation changes are not covered by that first-frame check.
+SDR does not require Mali OpenCL. A configured render-device path is not an MPP
+selector: MPP opens its service device itself.
 
 The shared streaming and prepared-file builders use the same backend switches.
 Target encoders must pass real smoke encodes. A failed SDR decoder/RGA generation
@@ -124,13 +126,22 @@ owner can replan a complete software recipe when policy permits. A running
 hardware HDR failure never drops conversion while still tagging output as SDR.
 Software HDR retains CPU encoding.
 
-The admin backend picker, remote-node override schema and RKNN/NPU inference
-are not included in this change. There is no MPP device balancing or allocation
-identity. Cluster workers still inherit the global setting unless overridden;
+The admin backend picker and per-node override accept Rockchip MPP without a
+DRM render-device selector. Automatic detection considers MPP after NVENC, QSV
+and VAAPI only when the host has an accessible MPP service and Rockchip identity,
+and the encoder smoke test passes. SDR detection needs no Mali OpenCL.
+RKNN/NPU inference and MPP device balancing are not included. Cluster workers
+inherit the global setting unless overridden;
 test each worker's probes and fallback before enabling it. A full Linux ARM64
 server image built on a Mac and ran isolated HTTP API-to-media tests on Orange Pi 5:
 fresh setup, synthetic library scan, forced SDR/PQ/HLG H.264 HLS plans,
 authenticated manifest/segment reads, strict media decoding and session stop.
 Logs confirmed MPP decode/RGA/encode and Mali OpenCL HDR, with no software fallback.
+The normal omnibus image was also built with the real frontend and the new
+FFmpeg embedded at build time. Automatic detection selected RKMPP and synthetic
+SDR/PQ/HLG HTTP playback passed. A real 4K HEVC Main10 sample timed out in the
+hardware HDR path and recovered to valid software HLS; hardware real-title HDR
+performance is therefore not established. A bounded decode/RGA test was fast,
+while both generic and Silo OpenCL tone mapping were slow on that sample.
 The live deployment was unchanged. This does not establish native-client UI,
 full-movie stability, other Rockchip models or absolute color accuracy.

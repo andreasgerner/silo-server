@@ -6,6 +6,19 @@ import (
 	"testing"
 )
 
+// RKMPP must be accepted both by an administrator update and a worker's
+// declaration; otherwise a node cannot opt into the supported playback backend.
+func TestNodeRKMPPOverride(t *testing.T) {
+	accel := " RKMPP "
+	input := UpdateNodeInput{HWAccelOverride: &accel}
+	if err := input.Validate(); err != nil {
+		t.Fatalf("administrator override: %v", err)
+	}
+	if err := validateDeclaration(&Node{Type: NodeTypeTranscode}, input); err != nil {
+		t.Fatalf("worker declaration: %v", err)
+	}
+}
+
 // A node's key must not take a proxy's address under another spelling.
 func TestNodeCannotDeclareAProxysURLDB(t *testing.T) {
 	pool := nodeKeyTestPool(t)

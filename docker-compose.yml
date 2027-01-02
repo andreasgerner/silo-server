@@ -4,7 +4,7 @@
 # docs/architecture/omnibus-image.md describes the image.
 #
 # Optional settings are commented out in the silo service: hardware
-# transcoding (VA-API or NVIDIA), and the ports another Silo server on
+# transcoding (VA-API, NVIDIA or Rockchip), and the ports another Silo server on
 # another host uses to reach this server's PostgreSQL and Redis. A node's own
 # host runs this same file: a proxy or transcode node with MODE,
 # SILO_CORE_URL and SILO_NODE_KEY in its .env; see the node section of
@@ -75,6 +75,10 @@ services:
       ENABLE_REDIS: ${ENABLE_REDIS:-true}
       # Off by default. Set to "true" to start the bundled Meilisearch.
       ENABLE_MEILISEARCH: ${ENABLE_MEILISEARCH:-false}
+      # Rockchip: set SILO_HW_ACCEL=rkmpp in .env, or choose Rockchip in Admin.
+      # GPU HDR also needs a Mali runtime compatible with the host driver.
+      # Uncomment this only together with its read-only volume below.
+      # SILO_ROCKCHIP_OPENCL_LIBRARY: /opt/rockchip/libmali.so.1
     ports:
       - "${PORT:-8090}:8080"
       - "${JF_PORT:-8096}:8096"
@@ -118,6 +122,13 @@ services:
       - /proc/meminfo:/host/proc/meminfo:ro
       - /proc/stat:/host/proc/stat:ro
       - /proc/loadavg:/host/proc/loadavg:ro
+      # Optional Rockchip Mali runtime for GPU HDR (not needed by SDR MPP/RGA).
+      # - type: bind
+      #   source: ${ROCKCHIP_MALI_LIBRARY:?Set ROCKCHIP_MALI_LIBRARY to an existing compatible library}
+      #   target: /opt/rockchip/libmali.so.1
+      #   read_only: true
+      #   bind:
+      #     create_host_path: false
     # .env also carries the server settings an operator sets from the
     # environment (SILO_PUBLIC_URL, SILO_SMTP_HOST, ...); .env.example lists them.
     env_file:
@@ -126,6 +137,19 @@ services:
     # Intel or AMD hardware transcoding (VA-API, Quick Sync): uncomment.
     # devices:
     #   - /dev/dri:/dev/dri
+    # Rockchip: use the shared device list instead of the Intel/AMD one above.
+    # init-adduser joins the devices' host groups without chmod'ing the host.
+    # devices:
+    #   - /dev/dri:/dev/dri
+    #   - /dev/dma_heap:/dev/dma_heap
+    #   - /dev/mpp_service:/dev/mpp_service
+    #   - /dev/rga:/dev/rga
+    #   - /dev/mali0:/dev/mali0
+    # MPP SoC identification needs /sys/firmware. These settings relax only
+    # this container's system-path/AppArmor confinement; no privileged mode.
+    # security_opt:
+    #   - systempaths=unconfined
+    #   - apparmor=unconfined
     # NVIDIA, with the NVIDIA Container Toolkit installed: uncomment. "video"
     # mounts the NVENC/NVDEC libraries; without it FFmpeg sees the GPU but
     # encodes in software.

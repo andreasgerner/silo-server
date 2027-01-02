@@ -31,6 +31,7 @@ type fakeFFmpegProbe struct {
 	h264QSV           bool
 	hevcQSV           bool
 	h264VAAPI         bool
+	h264RKMPP         bool
 	scaleCUDA         bool
 	high10NVDEC       bool
 	high10Unsupported bool
@@ -84,6 +85,86 @@ func TestDetectHWAccelSkipsConfiguredDevicesItCannotOpen(t *testing.T) {
 	}
 	if logData, err := os.ReadFile(ffmpeg.logPath); err == nil && len(strings.TrimSpace(string(logData))) > 0 {
 		t.Fatalf("ffmpeg was spawned for inaccessible devices; log:\n%s", logData)
+	}
+}
+
+// A working encoder on generic ARM is not sufficient. Auto requires Rockchip
+// host identity and an accessible MPP service, and existing backends still win.
+func TestAutoRKMPPRequiresHostAndEncoder(t *testing.T) {
+	for _, tc := range []struct {
+		name, identity, preferred, want string
+		service, encoder                bool
+	}{
+		{"firmware", "firmware", "", transcodeHWRKMPP, true, true},
+		{"driver", "driver", "", transcodeHWRKMPP, true, true},
+		{"generic host", "", "", HWAccelNone, true, true},
+		{"not a compatible token", "lookalike", "", HWAccelNone, true, true},
+		{"no service", "firmware", "", HWAccelNone, false, true},
+		{"encoder fails", "firmware", "", HWAccelNone, true, false},
+		{"NVENC first", "firmware", transcodeHWNVENC, transcodeHWNVENC, true, true},
+		{"QSV first", "firmware", transcodeHWQSV, transcodeHWQSV, true, true},
+		{"VAAPI first", "firmware", transcodeHWVAAPI, transcodeHWVAAPI, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := setupHWAccelTest(t)
+			hwProbeCommandTimeout = time.Second
+			write := func(path, value string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.service {
+				write(defaultMPPServiceDevice, "")
+			}
+			switch tc.identity {
+			case "firmware":
+				write(rockchipCompatiblePath, "board,example\x00rockchip,rk3588\x00")
+			case "lookalike":
+				write(rockchipCompatiblePath, "board,not-rockchip,rk3588\x00")
+			case "driver":
+				write(filepath.Join(env.sysDir, "card0", "device", "uevent"), "DRIVER=rockchip\n")
+			}
+			probe := fakeFFmpegProbe{h264RKMPP: tc.encoder, smokeOK: true}
+			switch tc.preferred {
+			case transcodeHWNVENC:
+				write(defaultNVIDIAControlDevice, "")
+				probe = fullyCapableProbe()
+			case transcodeHWQSV:
+				env.addRenderDevice(t, "renderD128", "0x8086")
+				probe = fullyCapableProbe()
+			case transcodeHWVAAPI:
+				env.addRenderDevice(t, "renderD128", "0x1002")
+				probe = successfulVAAPIProbe()
+			}
+			probe.h264RKMPP = tc.encoder
+			ffmpeg := writeFakeFFmpeg(t, probe)
+			// MPP has no DRM device selection and needs no OpenCL for SDR.
+			if tc.preferred == "" {
+				if got := ResolveHWAccelWithFFmpeg("auto", ffmpeg.path, "/missing/renderD129"); got != tc.want {
+					t.Fatalf("resolve = %q, want %q", got, tc.want)
+				}
+			}
+			info := DetectHWAccelWithFFmpeg("auto", ffmpeg.path, "")
+			if info.Resolved != tc.want {
+				t.Fatalf("detected = %q, want %q", info.Resolved, tc.want)
+			}
+			for _, backend := range info.DetectedBackends {
+				if backend.Backend == transcodeHWRKMPP && (backend.Verified != tc.encoder || backend.Device != "" || len(backend.Devices) != 0) {
+					t.Fatalf("MPP verdict = %+v", backend)
+				}
+			}
+			if tc.service && (tc.identity == "firmware" || tc.identity == "driver") {
+				if log := fakeFFmpegLog(t, ffmpeg); !strings.Contains(log, "h264_rkmpp") || strings.Contains(log, "opencl") {
+					t.Fatalf("expected SDR MPP smoke encode without OpenCL; commands:\n%s", log)
+				}
+			} else if log, _ := os.ReadFile(ffmpeg.logPath); strings.Contains(string(log), "h264_rkmpp") {
+				t.Fatalf("MPP probe ran without host identity and service: %s", log)
+			}
+		})
 	}
 }
 
@@ -178,6 +259,8 @@ func setupHWAccelTest(t *testing.T) *hwAccelTestEnv {
 	oldNVIDIAControlDevice := defaultNVIDIAControlDevice
 	oldNVIDIADeviceGlob := defaultNVIDIADeviceGlob
 	oldDXGDevice := defaultDXGDevice
+	oldMPPServiceDevice := defaultMPPServiceDevice
+	oldRockchipCompatiblePath := rockchipCompatiblePath
 	oldSysClassDRMDir := sysClassDRMDir
 	oldSysBusPCIDevicesDir := sysBusPCIDevicesDir
 	oldSysModuleNVIDIADir := sysModuleNVIDIADir
@@ -196,6 +279,8 @@ func setupHWAccelTest(t *testing.T) *hwAccelTestEnv {
 	defaultNVIDIAControlDevice = filepath.Join(env.devDir, "nvidiactl")
 	defaultNVIDIADeviceGlob = filepath.Join(env.devDir, "nvidia[0-9]*")
 	defaultDXGDevice = filepath.Join(env.devDir, "dxg")
+	defaultMPPServiceDevice = filepath.Join(env.devDir, "mpp_service")
+	rockchipCompatiblePath = filepath.Join(tmp, "sys", "firmware", "devicetree", "base", "compatible")
 	sysClassDRMDir = env.sysDir
 	sysBusPCIDevicesDir = filepath.Join(tmp, "sys", "bus", "pci", "devices")
 	sysModuleNVIDIADir = filepath.Join(tmp, "sys", "module", "nvidia")
@@ -214,6 +299,8 @@ func setupHWAccelTest(t *testing.T) *hwAccelTestEnv {
 		defaultNVIDIAControlDevice = oldNVIDIAControlDevice
 		defaultNVIDIADeviceGlob = oldNVIDIADeviceGlob
 		defaultDXGDevice = oldDXGDevice
+		defaultMPPServiceDevice = oldMPPServiceDevice
+		rockchipCompatiblePath = oldRockchipCompatiblePath
 		sysClassDRMDir = oldSysClassDRMDir
 		sysBusPCIDevicesDir = oldSysBusPCIDevicesDir
 		sysModuleNVIDIADir = oldSysModuleNVIDIADir
@@ -314,6 +401,12 @@ func writeFakeFFmpegScript(t *testing.T, path, logPath string, probe fakeFFmpegP
 		script += "  *'data:video/h264'*) echo 'Hardware is lacking required capabilities' >&2; exit 1 ;;\n"
 	} else if probe.high10NVDEC {
 		script += "  *'-silo_autorotate_cuda'*'data:video/h264'*) echo '#dimensions 0: 72x128'; echo '0, 0, 0, 1, 13824, 0x7aa2e446'; echo 'frame=1'; echo 'progress=end'; exit 0 ;;\n"
+	}
+	script += "  *h264_rkmpp*)\n"
+	if probe.h264RKMPP && probe.smokeOK {
+		script += "    exit 0 ;;\n"
+	} else {
+		script += "    echo 'no capable devices found for h264_rkmpp' >&2; exit 1 ;;\n"
 	}
 	for _, encoder := range []string{"h264_nvenc", "h264_qsv", "h264_vaapi", "h264_videotoolbox", "hevc_videotoolbox"} {
 		script += fmt.Sprintf("  *%s*)\n", encoder)

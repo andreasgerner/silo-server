@@ -22,6 +22,15 @@ The image is the `omnibus` target of the root `Dockerfile`:
 docker build --target omnibus -t silo:omnibus .
 ```
 
+For coordinated FFmpeg/server changes before an artifact is released, BuildKit
+can replace the `ffmpeg_dist` stage with a local build context containing
+`artifact.tar.gz`. Pass the archive's SHA-256 in the corresponding
+`SILO_FFMPEG_SHA256_ARM64` or `SILO_FFMPEG_SHA256_AMD64` argument. `runtime_deps`
+checks that digest before extraction, so a wrong or stale artifact fails the
+normal image build. The artifact is embedded at build time, not mounted into
+running containers. Default builds still fetch the pinned official release;
+update its version and both architecture digests together when releasing.
+
 The default target, `runtime`, is Silo without the bundled services. The slow
 layers come first, in `runtime_deps` and `omnibus_deps`: Debian packages, FFmpeg,
 GPU runtimes, PostgreSQL, Redis, Meilisearch and s6. The files that change with
@@ -203,13 +212,13 @@ How to deploy this way is in the user manual:
 
 ## Rockchip runtime
 
-`docker-compose.rockchip.yml` configures Rockchip device access and the optional
-Mali runtime. It requires an image containing both the RKMPP server backend and
-a Rockchip-capable Silo FFmpeg build. It passes the MPP, RGA,
-DRM and Mali devices without privileged mode. `systempaths=unconfined` unmasks
+The commented Rockchip section in `docker-compose.yml` configures device access
+and the optional Mali runtime using the same image as other backends. It requires
+both the RKMPP server backend and a Rockchip-capable Silo FFmpeg build. The device
+list passes MPP, RGA, DRM and Mali devices without privileged mode. `systempaths=unconfined` unmasks
 kernel paths used for MPP SoC identification; `apparmor=unconfined` removes the
 container's AppArmor confinement. These are security trade-offs, not host
-permission changes, and apply only to the container using the override.
+permission changes, and apply only to the configured container.
 
 `init-adduser` joins the owning host groups of passed DRM/Mali/RGA/MPP device
 nodes. It does not chmod them or add Silo to the root group. Hosts with

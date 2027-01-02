@@ -7,6 +7,7 @@ import {
   describeNodeDrain,
   hwDeviceSyntaxChanges,
   nodeUsesCUDADevices,
+  nodeUsesNoHWDevice,
 } from "./adminNodesPresentation";
 
 function makeNode(overrides: Partial<StreamNode> = {}): StreamNode {
@@ -38,6 +39,16 @@ describe("nodeUsesCUDADevices", () => {
     expect(nodeUsesCUDADevices(qsv, "auto", "nvenc")).toBe(false);
     const nvenc = makeNode({ capabilities: { resolved: "nvenc" } });
     expect(nodeUsesCUDADevices(nvenc, "auto", "qsv")).toBe(true);
+  });
+});
+
+describe("nodeUsesNoHWDevice", () => {
+  it("hides the device control for explicit, inherited, and detected MPP", () => {
+    const node = makeNode({ capabilities: { resolved: "rkmpp" } });
+    expect(nodeUsesNoHWDevice(node, "rkmpp", "qsv")).toBe(true);
+    expect(nodeUsesNoHWDevice(node, HW_ACCEL_INHERIT, "rkmpp")).toBe(true);
+    expect(nodeUsesNoHWDevice(node, "auto", "qsv")).toBe(true);
+    expect(nodeUsesNoHWDevice(node, "qsv", "rkmpp")).toBe(false);
   });
 });
 
